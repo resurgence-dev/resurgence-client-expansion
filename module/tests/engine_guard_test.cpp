@@ -1,8 +1,11 @@
 /*
 	The engine safety layer's checks outside the game (src/engine/engine_guard.cpp): the build check refuses a DLL
-	that isn't loaded and a feature with no clearance, clears this game's DLLs (mapped from bin/win64 without running
-	them), and the policy file, a revoked build key and the crash latch each turn the feature off; a new load resets
-	what the last one found. Uses rcx_policy.json and rcx_state/ next to this exe (builds/win64/tests/) and removes them.
+	that isn't loaded, keeps a feature off on a build it has no clearance for or a near miss of one (a hash digit or the image size off),
+	clears it when only the PE stamp differs (rows match on name, size and .text hash), and clears this
+	game's DLLs (mapped from bin/win64 without running them) once given a clearance for the fingerprints it read, so
+	it passes on any game build, cleared or not (PERF-20); then the policy file, a revoked build key and the crash
+	latch each turn the feature off, and a new load resets what the last one found. Prints a "status:" line saying
+	whether the compiled clearances cover this game build; that is information, not a failure. Uses rcx_policy.json and rcx_state/ next to this exe (builds/win64/tests/) and removes them.
 	Exits non-zero on any failure. Pass the game's bin/win64 folder as the first argument.
 */
 #include <cstdio>
@@ -92,12 +95,67 @@ int wmain(int argc, wchar_t** argv)
 
 	Register();
 	rcx::engine::FeatureBuild build = Build("mesh_combine");
-	Check(build.cleared, "cleared on this game build", build.key);
-	Check(Reason("mesh_combine").empty(), "on after a new load resets the last one's reason", Reason("mesh_combine"));
-	Check(build.dlls.size() == 3 && build.dlls[0].textHash.size() == 64, "three fingerprints with full hashes");
+	Check(build.dlls.size() == 3 && build.dlls[0].textHash.size() == 64 && build.dlls[0].error.empty(), "three fingerprints with full hashes");
+
+	if (build.dlls.size() != 3 || build.dlls[0].textHash.empty())
+	{
+		std::printf("%d failure(s)\n", failures);
+		return 1;
+	}
+
+	bool compiled = !build.dlls.empty();
+
+	for (const rcx::engine::DllFingerprint& print : build.dlls)
+	{
+		compiled = compiled && rcx::engine::IsCompiledClearance("mesh_combine", print);
+	}
+
+	Check(build.cleared == compiled, "cleared exactly when the compiled clearances cover this build", build.key);
+
+	if (compiled)
+	{
+		std::printf("status: this game build is cleared: engine features can turn on (%s)\n", build.key.c_str());
+	}
+	else
+	{
+		std::printf("status: this game build isn't cleared: engine features stay off until it is re-cleared (%s)\n", build.key.c_str());
+		Check(Reason("mesh_combine").find("wasn't cleared") != std::string::npos, "an uncleared build keeps the feature off", Reason("mesh_combine"));
+	}
 
 	rcx::engine::RegisterEngineFeature("guard_test_uncleared", {"engine.dll"});
 	Check(Reason("guard_test_uncleared").find("wasn't cleared") != std::string::npos, "a feature with no clearance stays off", Reason("guard_test_uncleared"));
+
+	rcx::engine::DllFingerprint nearMiss = build.dlls[0];
+	nearMiss.textHash[0] = nearMiss.textHash[0] == '0' ? '1' : '0';
+	rcx::engine::AddTestClearance("guard_test_near", nearMiss);
+	rcx::engine::RegisterEngineFeature("guard_test_near", {"engine.dll"});
+	Check(Reason("guard_test_near").find("wasn't cleared") != std::string::npos, "a clearance one hash digit off keeps it off", Reason("guard_test_near"));
+
+	rcx::engine::DllFingerprint restamped = build.dlls[0];
+	restamped.timeDateStamp += 1;
+	rcx::engine::AddTestClearance("guard_test_stamp", restamped);
+	rcx::engine::RegisterEngineFeature("guard_test_stamp", {"engine.dll"});
+	Check(Reason("guard_test_stamp").empty(), "a clearance whose stamp differs but whose size and hash match clears it", Reason("guard_test_stamp"));
+
+	rcx::engine::DllFingerprint resized = build.dlls[0];
+	resized.sizeOfImage += 0x1000;
+	rcx::engine::AddTestClearance("guard_test_size", resized);
+	rcx::engine::RegisterEngineFeature("guard_test_size", {"engine.dll"});
+	Check(Reason("guard_test_size").find("wasn't cleared") != std::string::npos, "a clearance with another image size keeps it off", Reason("guard_test_size"));
+
+	rcx::engine::AddTestClearance("guard_test_partial", build.dlls[0]);
+	rcx::engine::RegisterEngineFeature("guard_test_partial", {"engine.dll", "datacache.dll"});
+	Check(Reason("guard_test_partial").find("datacache.dll") != std::string::npos, "every DLL must match, not just one", Reason("guard_test_partial"));
+
+	for (const rcx::engine::DllFingerprint& print : build.dlls)
+	{
+		rcx::engine::AddTestClearance("mesh_combine", print);
+	}
+
+	Register();
+	build = Build("mesh_combine");
+	Check(build.cleared, "cleared once a clearance matches this build", build.key);
+	Check(Reason("mesh_combine").empty(), "on after a new load resets the last one's reason", Reason("mesh_combine"));
 
 	WritePolicy(policy, "{\"disabled\": [\"other\", \"mesh_combine\"], \"revoked\": []}");
 	Register();
@@ -110,6 +168,29 @@ int wmain(int argc, wchar_t** argv)
 	WritePolicy(policy, "{\"disabled\": [], \"revoked\": [\"" + build.key + "\"]}");
 	Register();
 	Check(Reason("mesh_combine").find("revoked") != std::string::npos, "a revoked build key turns it off", Reason("mesh_combine"));
+
+	std::string restampedKey;
+	std::string stamplessKey;
+
+	for (const rcx::engine::DllFingerprint& print : build.dlls)
+	{
+		restampedKey += (restampedKey.empty() ? "" : ";") + print.name + "@ffffffff-" + print.textHash.substr(0, 16);
+		stamplessKey += (stamplessKey.empty() ? "" : ";") + print.name + "@" + print.textHash;
+	}
+
+	WritePolicy(policy, "{\"revoked\": [\"" + restampedKey + "\"]}");
+	Register();
+	Check(Reason("mesh_combine").find("revoked") != std::string::npos, "a revoked build stays off after a stamp-only rebuild", Reason("mesh_combine"));
+
+	WritePolicy(policy, "{\"revoked\": [\"" + stamplessKey + "\"]}");
+	Register();
+	Check(Reason("mesh_combine").find("revoked") != std::string::npos, "a revocation without stamps, by full hash, turns it off", Reason("mesh_combine"));
+
+	std::string otherCode = restampedKey;
+	otherCode[otherCode.find('-') + 1] = otherCode[otherCode.find('-') + 1] == '0' ? '1' : '0';
+	WritePolicy(policy, "{\"revoked\": [\"" + otherCode + "\"]}");
+	Register();
+	Check(Reason("mesh_combine").empty(), "a revocation of other code leaves it on", Reason("mesh_combine"));
 
 	WritePolicy(policy, "{\"revoked\": [\"engine.dll@00000000-0000000000000000\"]}");
 	Register();

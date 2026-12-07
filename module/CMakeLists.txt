@@ -35,14 +35,17 @@ add_library(gmcl_rcx SHARED
 	src/ik/ik_solver.cpp
 	src/ik/ik_lua.cpp
 	src/gpu/gpu_timing.cpp
+	src/gpu/depth_passes.cpp
 	src/gpu/gpu_lua.cpp
 	src/engine/engine_guard.cpp
 	src/engine/engine_lua.cpp
+	src/engine/shadow_cull.cpp
 	src/mesh/mesh_merge.cpp
 	src/mesh/mesh_worker.cpp
 	src/mesh/mesh_lua.cpp
 	src/sys/sys_memory.cpp
 	src/sys/sys_lua.cpp
+	src/sys/menu_hint.cpp
 )
 target_include_directories(gmcl_rcx PRIVATE
 	src
@@ -83,7 +86,7 @@ add_custom_command(TARGET gmcl_rcx POST_BUILD
 # The engine safety layer's build check, policy file and crash latch outside the game (tests/engine_guard_test.cpp).
 add_executable(rcx_engine_guard_test tests/engine_guard_test.cpp src/engine/engine_guard.cpp src/core/core.cpp)
 target_include_directories(rcx_engine_guard_test PRIVATE src)
-target_compile_definitions(rcx_engine_guard_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+target_compile_definitions(rcx_engine_guard_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE RCX_ENGINE_GUARD_TEST)
 target_compile_options(rcx_engine_guard_test PRIVATE /W4 /EHsc /permissive-)
 set_property(TARGET rcx_engine_guard_test PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set_target_properties(rcx_engine_guard_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${RCX_OUTPUT_DIR}/tests/$<0:>")

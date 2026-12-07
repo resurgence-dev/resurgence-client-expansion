@@ -55,4 +55,12 @@ namespace rcx::engine
 	// off at the next load.
 	void Disarm(const char* feature);
 	bool ClearLatch(const std::string& feature, std::string& reason);
+
+#ifdef RCX_ENGINE_GUARD_TEST
+	// Only in rcx_engine_guard_test (CMakeLists.txt defines RCX_ENGINE_GUARD_TEST for that target alone; the module
+	// never has these): a clearance for a fingerprint the test read, so the guard is tested on any game build, and
+	// whether a fingerprint is one of the compiled clearances, for the test's status line.
+	void AddTestClearance(const char* feature, const DllFingerprint& print);
+	bool IsCompiledClearance(const char* feature, const DllFingerprint& print);
+#endif
 }

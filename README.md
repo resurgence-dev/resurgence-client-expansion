@@ -29,6 +29,7 @@ is loaded only by `rcx.vr.Start()`
 | `rcx.Version()` | The version string, with the build time |
 | `rcx.Features()` | Feature names to true, for what this build has and isn't switched off: `vr`, `ik` |
 | `rcx.Disabled()` | Feature names to the reason each is off (missing dependency, failed start, convar `rcx_<feature>` 0) |
+| `rcx.HideMenuBlockedHint()` | Since 0.81 (seen working in game on 0.84, 2026-12-03): removes the menu state's `OnPauseMenuBlockedTooManyTimes` / `TellAboutShiftEsc` hook, GMod's "hold Shift and press Escape" notice for a gamemode that refuses the pause menu. `true`, or `false` and a reason (no `lua_shared.dll` interface, `GetLuaInterface(CLIENT)` isn't the calling state, no menu state, no `hook` library, the hook still there afterwards). Takes no arguments on purpose: nothing from client Lua reaches the menu state |
 | `rcx.vr.IsHeadsetPresent()` | true, or false and a reason |
 | `rcx.vr.Start()`, `rcx.vr.Stop()`, `rcx.vr.IsRunning()` | The session. `Start` returns true, or false and a reason |
 | `rcx.vr.GetDisplay()` | `width`, `height` (recommended per eye), `maxWidth`, `maxHeight` (the largest eye texture the headset's driver takes before the compositor downsamples it, from `Prop_Hmd_MaxDistortedTextureWidth_Int32` / `Height`; absent when the driver doesn't set them, since 0.53), `maxTextureWidth`, `maxTextureHeight` (the device's texture limit, `D3DCAPS9`, once the game's device has presented through the hooks; since 0.65), `refreshRate`, and `left` / `right`: `tanLeft`, `tanRight`, `tanUp`, `tanDown` (the frustum's extent on each side as a tangent, all positive for a normal eye), `pos` (meters) and `ang`, the eye relative to the head in Source axes |
@@ -37,7 +38,7 @@ is loaded only by `rcx.vr.Start()`
 | `rcx.vr.WaitFrame()` | Blocks until the compositor wants the next frame, reads the poses, returns a frame id (or nil and a reason) |
 | `rcx.vr.GetPoses()` | The poses `WaitFrame` read: `frame`, and `head`, `left`, `right`, each `valid`, `pos` (meters), `ang`, `vel` (meters per second), `angvel` (degrees per second), in Source axes relative to the standing play space |
 | `rcx.vr.Submit(frameId)` | Queues the eye texture for the compositor with the head pose of that frame. The submit itself happens at the game's next Present that follows a draw into the eye texture |
-| `rcx.vr.GetStats()` | Counters for probes and bug reports: `appKey` and `appIdentity` (what claiming the app key did, since 0.54), `backend`, device found, eye captured, frames submitted and skipped, errors and the last one, the flush or GPU wait at Present, whether Present ran on another thread, `detached`; since 0.71 `hooks` (the hooked device vtables and the module their functions live in, since 0.72 the swap chain vtables too, whether and through which vtable the game's device presented and how often, and how often through its swap chain, the texture limit read, render targets bound while a capture was armed, whether `d3d9.dll` is Windows' own or a proxy's path, and the known overlays and graphics layers loaded: Vulkan, ReShade, DXGI, the Steam, Discord and NVIDIA overlays, RivaTuner, OBS game capture, Special K), `capturedVia`, `lastCaptureFailure` (the last failure kind), `textureLimitWidth` and `textureLimitHeight`; since 0.73 `headsetAdapter` (`IVRSystem::GetD3D9AdapterIndex`), `gameAdapter` (the game's device's, once found), `adapterCount`, `gpuMismatchLikely` and `adapters` (each adapter's name, and the advice to run the game on the headset's graphics card when they differ or the device isn't found on a system with two), which `hooks` and an `EndTarget` failure include; since 0.80 the native path does the post-present handoff itself after its submit (explicit timing, as on DXVK) and its Direct3D 11 context is multithread protected; since 0.79 the native path's Present waits up to one headset frame for its copy and submits it at once (`SetSubmitWait(ms)`; 0 for the old frame-late pipeline), with `waitTimeouts` and `submitWaitLimitMs`, and the frame pacing: `headsetHz`, `presentsPerSecond`, `submitsPerSecond`, `waitsPerSecond`, `lateSubmits`, `waitPosesMs`, `compositorFramesPerSecond`, `reprojectedPerSecond`, `droppedPerSecond`, `throttledFrames`, `predictedFrames` (also a `pacing:` line in the session log each second); since 0.78 `backend` can be `d3d12 through d3d9on12` (a game device on D3D9On12, submitted as Direct3D 12 resources, no Direct3D 11) and `WaitFrame` fails with the reason when the watchdog stops VR (the hand-off to SteamVR over 100 ms for 10 frames, no frame reaching the headset in 600 waits, or `WaitGetPoses` over 1.5 s three times); since 0.76 `framesNotReady` (native path: a copy overwritten while all three were still on the GPU; `averageWaitMs` and `maxWaitMs` are then how long a copy took the GPU); since 0.75 `staleFrames` (frames two or more compositor waits late, dropped), `alreadySubmitted` (compositor AlreadySubmitted errors), `nestedPresents` and `compositorAdapter` (the Direct3D 11 device's and the game device's GPUs by name; the native path refuses when they differ); since 0.74 `detours` (one line per detoured d3d9.dll body: its address, first bytes before patching and what was done), and `hooks` also says how the game's device was found (its Present, or the scan of `shaderapidx9.dll`'s data), the scan's result and every loaded graphics module's full path. The detours and the scan are behind the `vr_detours` and `vr_device_scan` switches (`rcx.engine.GetBuilds`, `rcx.engine.Disable`, the policy file and the crash latch, as for an engine feature, with no build clearance since neither depends on a game build) |
+| `rcx.vr.GetStats()` | Counters for probes and bug reports: `appKey` and `appIdentity` (what claiming the app key did, since 0.54), `backend`, device found, eye captured, frames submitted and skipped, errors and the last one, the flush or GPU wait at Present, whether Present ran on another thread, `detached`; since 0.71 `hooks` (the hooked device vtables and the module their functions live in, since 0.72 the swap chain vtables too, whether and through which vtable the game's device presented and how often, and how often through its swap chain, the texture limit read, render targets bound while a capture was armed, whether `d3d9.dll` is Windows' own or a proxy's path, and the known overlays and graphics layers loaded: Vulkan, ReShade, DXGI, the Steam, Discord and NVIDIA overlays, RivaTuner, OBS game capture, Special K), `capturedVia`, `lastCaptureFailure` (the last failure kind), `textureLimitWidth` and `textureLimitHeight`; since 0.73 `headsetAdapter` (`IVRSystem::GetD3D9AdapterIndex`), `gameAdapter` (the game's device's, once found), `adapterCount`, `gpuMismatchLikely` and `adapters` (each adapter's name, and the advice to run the game on the headset's graphics card when they differ or the device isn't found on a system with two), which `hooks` and an `EndTarget` failure include; since 0.82 the advice to run the game on the headset's graphics card names the running exe (`gmod_win64.exe` on the default branch since 2026-12-03, not `bin\win64\gmod.exe`); since 0.80 the native path does the post-present handoff itself after its submit (explicit timing, as on DXVK) and its Direct3D 11 context is multithread protected; since 0.79 the native path's Present waits up to one headset frame for its copy and submits it at once (`SetSubmitWait(ms)`; 0 for the old frame-late pipeline), with `waitTimeouts` and `submitWaitLimitMs`, and the frame pacing: `headsetHz`, `presentsPerSecond`, `submitsPerSecond`, `waitsPerSecond`, `lateSubmits`, `waitPosesMs`, `compositorFramesPerSecond`, `reprojectedPerSecond`, `droppedPerSecond`, `throttledFrames`, `predictedFrames` (also a `pacing:` line in the session log each second); since 0.78 `backend` can be `d3d12 through d3d9on12` (a game device on D3D9On12, submitted as Direct3D 12 resources, no Direct3D 11) and `WaitFrame` fails with the reason when the watchdog stops VR (the hand-off to SteamVR over 100 ms for 10 frames, no frame reaching the headset in 600 waits, or `WaitGetPoses` over 1.5 s three times); since 0.76 `framesNotReady` (native path: a copy overwritten while all three were still on the GPU; `averageWaitMs` and `maxWaitMs` are then how long a copy took the GPU); since 0.75 `staleFrames` (frames two or more compositor waits late, dropped), `alreadySubmitted` (compositor AlreadySubmitted errors), `nestedPresents` and `compositorAdapter` (the Direct3D 11 device's and the game device's GPUs by name; the native path refuses when they differ); since 0.74 `detours` (one line per detoured d3d9.dll body: its address, first bytes before patching and what was done), and `hooks` also says how the game's device was found (its Present, or the scan of `shaderapidx9.dll`'s data), the scan's result and every loaded graphics module's full path. The detours and the scan are behind the `vr_detours` and `vr_device_scan` switches (`rcx.engine.GetBuilds`, `rcx.engine.Disable`, the policy file and the crash latch, as for an engine feature, with no build clearance since neither depends on a game build) |
 | `rcx.vr.RegisterAction(name, kind, binding, label, set, overrides)` | Declares an input action: `name` 1 to 32 characters of `a-z0-9_`, starting with a letter and not with `rcx_`; `kind` `"boolean"`, `"vector1"` or `"vector2"`; `binding` (optional) a suggested default, `left_` or `right_` and one of `stick` (vector2), `stick_click`, `a`, `b` (boolean), `trigger`, `grip` (boolean or vector1), and since 0.55 on `a` or `b` for a boolean optionally a press type, `_single`, `_double`, `_long` or `_held` (SteamVR's own button inputs, so one button carries several actions; on a controller where that slot isn't a button, `_single` falls back to the plain click and the others get no default); since 0.57 `both_` and a button slot (`both_stick_click`, a boolean, no press type) is a chord, the slot on both hands at once, written to the set's `chords` in each controller's default bindings; `label` (optional, since 0.54) the name SteamVR's binding screen shows, at most 48 bytes, printable, no quotes or backslashes; `set` (optional, since 0.54) `"main"` (the default), `"pointer"`, `"pipboy"` or `"weapon"`; `overrides` (optional, since 0.69) a table of controller type to that controller's own default in place of `binding`, in its own input names. Only `frame_controller` takes one; its inputs are `stick`, `stick_click`, `trigger`, `grip` and `bumper` on both hands, `a`, `b`, `x`, `y` and `menu` on the right, `view` and `dpad_up`, `dpad_right`, `dpad_down`, `dpad_left` on the left (never `system`, SteamVR's). A value is `""` (no default there), `<hand>_<input>` with an optional press type on a button (`"left_view_long"`), or `<hand>_<input>+<hand>_<input>`, a chord of two buttons' clicks for a boolean action (`"left_dpad_up+left_dpad_left"`); an action without one follows `binding` there, and on the Frame the left `a` and `b` slots are empty, so an action on them needs one. Example: `rcx.vr.RegisterAction("hotkey_1", "boolean", nil, "Hotkey 1", "main", {frame_controller = "left_dpad_up+left_dpad_left"})`. At most 48. Registering a name again with the same values does nothing; with different ones it moves or relabels it |
 | `rcx.vr.SetActionSets(...)` | Writes the action manifest and default bindings (Index, Touch, Vive, Windows Mixed Reality, since 0.66 the Steam Frame controllers (`frame_controller`), and since 0.60 the eye gaze alone for the Steam Frame and Steam Link headsets) into `rcx_vr_input/` next to the DLL when they changed, hands OpenVR that path, and makes the named sets the active ones (since 0.54 any of `main`, `pointer`, `pipboy`, `weapon`; none means `main`). The first named has the highest priority: where two active sets bind one input, its action wins and the other's reads inactive. Switching sets is cheap (no rewrite), so call it whenever the game's state changes. Needs a running session; call it again after registering more actions |
 | `rcx.vr.GetActions()` | The values `WaitFrame` read: name to a boolean, a number 0 to 1, or `{x, y}` -1 to 1 |
@@ -90,6 +91,20 @@ thread is when `renderWall` is much longer than `renderBusy` (the render thread 
 A thread change (the device presented from another thread) or a device reset starts the counts
 again. Eight query sets are in flight at most; a GPU further behind than that drops a frame's
 timing (`gpuDropped`).
+
+**Depth pass timing** (since 0.86, for RealCSM's sun shadows, gamemode `docs/realcsm-design.md`,
+Native (rcx)): with `rcx.gpu` running, each shadow depth pass of a frame is timed on its own. The
+frame is cut at every `SetRenderTarget(0, ...)` and at Present; a segment that ends with a depth
+texture bound (the depth surface is a texture's level, which the scene's own depth buffer never is)
+was a projected texture's depth pass. Passes are numbered in draw order, the order the shadow
+manager hands out its depth textures, so each lamp gives a few numbers (the clear, the draw, the
+end), and a lamp skipping updates shows as fewer frames on its numbers. Only the render thread and
+the GPU are here; the main thread's part is VProf's `CClientShadowMgr::ComputeShadowDepthTextures`.
+
+| Call | Does |
+|---|---|
+| `rcx.gpu.SetDepthPasses(on)` | Turns depth pass timing on or off (a boolean; false and a reason otherwise). Off by default |
+| `rcx.gpu.GetDepthPasses()` | Since `BeginWindow`: `enabled`, `seconds`, `frames`, `framesRead`, `dropped`, `disjoint`, `overflow` (a frame with more than 16 passes), `classifyFailed`, `truncated`, the per-frame `count`, `gpuTotal`, `wallTotal` and `busyTotal` summaries, and `passes`, per number `{width, height, gpu, wall, busy}` (each a summary, `count` the frames that had it) |
 
 `rcx.ik` honors its convar `rcx_ik` through `rcx.Features()` only: a pure solver has nothing to protect,
 and reading the convar on every call would cost more than the solve.
@@ -310,16 +325,20 @@ The `release` job, on `ubuntu-latest`, then:
 A component that relies on engine internals (a class layout, the model format the engine loads)
 is an engine feature: a wrong guess is a crash, not an error, so it stays off unless this exact game
 build was tested (`docs/rcx-engine-hooks-design.md` in the gamemode, The safety layer). The first is
-`mesh_combine` (merged meshes), registered since 0.62 and not built yet. At every load the module:
+`mesh_combine` (merged meshes), registered since 0.62; the second `shadow_cull` (Shadow culling), since
+0.87. At every load the module:
 
 1. **Fingerprints the game DLLs the feature names**, from the files the game loaded them from (never a
    path from Lua): the PE `TimeDateStamp`, `SizeOfImage` and a SHA-256 of `.text`. The feature is
    cleared only when every one matches a clearance row compiled into `src/engine/engine_guard.cpp`
-   (`kClearances`); otherwise `rcx.Disabled()` says `unknown game build (...)` with the build key.
+   (`kClearances`) on the DLL's name, `SizeOfImage` and `.text` hash (since 0.85; the stamp is kept
+   in the build key and the reason, for information: a rebuild can change it with the same code); otherwise `rcx.Disabled()` says `unknown game build (...)` with the build key.
    After a game update, fingerprint the new DLLs, test the feature on the harness, add the rows and
    ship a new build.
 2. **Reads the launcher's policy file**, `lua/bin/rcx_policy.json` (Lua can't write there):
-   `"disabled"` (feature names, or `all`) and `"revoked"` (build keys) turn features off.
+   `"disabled"` (feature names, or `all`) and `"revoked"` (build keys) turn features off. A revoked key matches by each DLL's name and
+   code hash, never its stamp (since 0.85): `name@stamp-hash` parts as `rcx.engine.GetBuilds` gives
+   them, or `name@hash` with at least 16 hex digits, so a stamp-only rebuild stays revoked.
 3. **Checks the crash latch**: a feature arms `rcx_state/armed_<feature>` before it first touches the
    engine, and the module's clean close removes it. A file left by a crash keeps the feature off
    until `rcx.engine.ClearLatch(feature)` (the player's options), from the next load.
@@ -336,8 +355,48 @@ pinned DLL outlives the Lua state.
 
 `module/tests/engine_guard_test.cpp` (`rcx_engine_guard_test.exe`, run by every build where the game
 is installed) maps the game's DLLs without running them and checks the refusals, the clearance, the
-policy file, revocation and the latch; `tests/client/rcx_engine_guard.lua` in the gamemode checks the
+policy file, revocation and the latch. Since 0.83 it passes on any game build: it gives itself a
+clearance for the fingerprints it read (`AddTestClearance`, compiled only into the test with
+`RCX_ENGINE_GUARD_TEST`), and checks that a near miss or a partial match stays off. Whether the
+compiled clearances cover the installed game is its `status:` line, which `build_module.ps1` prints in
+yellow ("this game build isn't cleared: engine features stay off") and doesn't fail on, so a game
+update no longer blocks installs (PERF-20); `tests/client/rcx_engine_guard.lua` in the gamemode checks the
 build check and the convar in the game.
+
+## Shadow culling
+
+`rcx.shadow` (since 0.87) leaves static props out of orthographic shadow depth passes, the cascades of
+RealCSM's sun shadows (gamemode `docs/realcsm-design.md`, Native (rcx)). An engine feature,
+`shadow_cull`, on `client.dll` and `engine.dll`; its convar is `rcx_shadow_cull`. Nothing is patched
+or culled until `SetCull` is called with a config.
+
+The first `SetCull` with a config checks every address it will use against the layout compiled in for
+the cleared builds (`kLayout` in `src/engine/shadow_cull.cpp`: each vtable slot points where it should and
+holds the function whose VProf name it loads, `CShadowDepthView::Draw` hands the engine its `CViewSetup` at
+`this + 0x10`, `CStaticProp`'s renderable slots 1 and 20 are the origin and bounds getters), pins the module,
+arms the crash latch and swaps two vtable slots: `CShadowDepthView::Draw` (client) notes the depth view being
+drawn (its orthographic box, texel size, origin and axes), and `IStaticPropMgrClient::DrawStaticProps` (engine,
+`StaticPropMgrClient004` slot 13) drops, in that view's depth pass, every static prop that is:
+
+- **small**: its bounding box's diagonal under `minTexels` of the view's texels, a shadow the cascade can't resolve;
+- **small for its distance**: its diagonal under `minScreen` times its distance from the box's center across the sun.
+  The box follows the player, so that is about the angle the prop fills on screen (Unreal's
+  `MinScreenRadiusForCSMDepth` idea): distant small props lose their far-cascade shadow;
+- **in the hole**: its bounding sphere about its origin, seen along the sun, wholly inside the circle of
+  `holeFraction` of the box's half-extent less `marginTexels` texels. Point that at the cascade's mask's black
+  center (`rsrg_csm/mask_ring`'s is about 0.072 of the half-extent): the prop's shadow falls only there, where the
+  cascade lights nothing, so no pixel changes.
+
+Perspective depth passes (flashlights) and every other static prop draw pass through. A failed check turns the
+feature off with the reason in `rcx.Disabled()`; nothing is patched.
+The crash latch is dropped again once the hooks have culled in 600 depth views, so a session killed later (the
+harness kills its clients) doesn't keep the feature off at the next load.
+
+| Call | Returns |
+|---|---|
+| `rcx.shadow.SetCull(config)` | true, or false and a reason (the feature off, a check failed). `config = {minTexels = 0-16, minScreen = 0-0.5, holeFraction = 0-0.5, marginTexels = 0-64}`; a field left out keeps its last value (defaults 0, 0, 0, 4: nothing culled). `SetCull(false)` stops culling; the hooks stay in and pass everything through |
+| `rcx.shadow.GetCull()` | `installed`, `active`, the config, `failure` when the checks refused, and since `ResetCull`: `depthViews` (orthographic), `perspectiveViews`, `calls`, `foreignProps` (draws of a renderable that isn't a static prop, passed through), and `extents`, per half-extent seen (one per cascade): `{halfExtent, views, props, culledSmall, culledFar, culledHole}` |
+| `rcx.shadow.ResetCull()` | true; clears the counts |
 
 ## Merged meshes
 
@@ -394,9 +453,11 @@ change after the number.
 | `module/src/ik/ik_solver.*` | The body IK solver: plain C++, no GMod or OpenVR, so it builds into the unit tests too |
 | `module/src/ik/ik_lua.*` | The `rcx.ik` table: argument checks and results on the stack |
 | `module/src/gpu/gpu_timing.*` | `rcx.gpu`'s timing: the Present observer, the timestamp query ring, the samples and summaries |
+| `module/src/gpu/depth_passes.*` | `rcx.gpu`'s depth pass timing: the frame cut at `SetRenderTarget(0)`, depth texture passes told apart, per-pass timestamps and thread times |
 | `module/src/gpu/gpu_lua.*` | The `rcx.gpu` table |
 | `module/src/engine/engine_guard.*` | The engine features' safety layer: DLL fingerprints, the compiled clearances, the policy file, the crash latch |
 | `module/src/engine/engine_lua.*` | The `rcx.engine` table and the engine feature list (`RegisterFeatures`) |
+| `module/src/engine/shadow_cull.*` | `shadow_cull` and the `rcx.shadow` table: the layout checks, the two slot hooks, the cull |
 | `module/src/mesh/mesh_merge.*` | The merged-mesh builder: parse, bone union and bake, positioned parts, strips, the studio header |
 | `module/src/mesh/mesh_worker.*` | The build queue, its worker thread and the file writes into `models/rcx_merged/` |
 | `module/src/mesh/mesh_lua.*` | The `rcx.mesh` table |

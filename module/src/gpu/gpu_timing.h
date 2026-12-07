@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 /*
 	rcx.gpu: render-thread and GPU timing, measurement only (docs/rcx-engine-hooks-design.md, candidate 12).
@@ -93,4 +94,10 @@ namespace rcx::gpu
 	// Clears the window's samples; GetWindow summarizes everything since.
 	void BeginWindow();
 	Window GetWindow();
+
+	// The calibrated TSC rate (0 until calibrated), for converting thread cycles to ms.
+	double CyclesPerMs();
+
+	// count, mean, p50, p95 and max of a list of samples.
+	Summary Summarize(std::vector<double> values);
 }

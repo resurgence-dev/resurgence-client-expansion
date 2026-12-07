@@ -17,27 +17,58 @@ namespace rcx::engine
 {
 	namespace
 	{
-		// A game DLL build a feature was tested on. A feature is cleared when every DLL it names matches one of its rows.
+		// A game DLL build a feature was tested on. A feature is cleared when every DLL it names matches one of its rows
+		// on name, SizeOfImage and the .text hash. The PE stamp is the one seen when the row was made, kept for the
+		// record and the build key only: a rebuild can change the stamp with the code byte for byte the same (the third
+		// GMod update of 2026-12-03 did), and the code is what the clearance vouches for.
 		struct Clearance
 		{
 			const char* feature;
 			const char* dll;
-			uint32_t timeDateStamp;
+			uint32_t stampSeen;
 			uint32_t sizeOfImage;
 			const char* textHash;
 		};
+
+		bool RowMatches(const char* feature, const DllFingerprint& print, const char* rowFeature, const std::string& rowDll, uint32_t rowSize,
+			const std::string& rowHash)
+		{
+			return std::strcmp(rowFeature, feature) == 0 && print.name == rowDll && print.sizeOfImage == rowSize && print.textHash == rowHash;
+		}
 
 		// Garry's Mod x86-64 branch, PatchVersion 2026.04.29 (steam.inf), fingerprinted 2026-11-22.
 		constexpr Clearance kClearances[] = {
 			{"mesh_combine", "engine.dll", 0x6af5f41c, 0xe53000, "d80caacf0f3c49b56b8cc253b3f08d1145709ed286e2becf58a4b2809bb4a60b"},
 			{"mesh_combine", "datacache.dll", 0x6af5f427, 0x8a000, "615794481654d23e658fd245ddf472af5ad5f9937c638203c331ab2b94c12ae4"},
 			{"mesh_combine", "studiorender.dll", 0x6af5f3a7, 0x835000, "429b67b9b12482b06d651ba7f81d010675f0ad1a20190913c356800ef2f32cd0"},
+			// the 64-bit default branch of 2026-12-03 (gmod_win64.exe), cleared by Bizz the same day (PERF-20)
+			{"mesh_combine", "engine.dll", 0x6aac330d, 0xe2f000, "bc9c1c3fe8739099817480ca57eeeda7fed8564125830a897054fd8a69c4d36e"},
+			{"mesh_combine", "datacache.dll", 0x6aa9e5a1, 0x7a000, "f1fcdc81543cb453f68c9f52772dcdc20b8776324348807b3d1aa742770542a9"},
+			{"mesh_combine", "studiorender.dll", 0x6aac3273, 0x823000, "6292a8aef86905f1bdac35b3c185d4913a93a904a615748337b23e18e9c12f6f"},
+			// the 2026-12-03 updates of 14:02 and 14:44 (the same code, new stamps), cleared by Bizz (PERF-20)
+			{"mesh_combine", "engine.dll", 0x6b11baee, 0xe34000, "5043d5a67d74b648927f7f140592fe8991e8563c1ab48cf9c97ce6f16bb6abe9"},
+			{"mesh_combine", "datacache.dll", 0x6b11bac7, 0x7a000, "269a8c2d812a1bb4a89e74083ca60d0f3de314749eaa376b3f77ea5202f4e2ed"},
+			{"mesh_combine", "studiorender.dll", 0x6b11ba9f, 0x822000, "13900382aace107db919630601b320c3d2be2e5551793efc63a150302261b396"},
+			// shadow_cull on the 2026-12-03 code (the stamps of the build installed 2026-12-07), for the harness run that
+			// measures it; Bizz's review of these rows is still to come
+			{"shadow_cull", "client.dll", 0x6b11eba9, 0xb6b000, "bd02cfe3a34e2de1b483ae5049452fc0b106453ccd1fb4bd2b48e4a625e3e4fd"},
+			{"shadow_cull", "engine.dll", 0x6b11eb99, 0xe34000, "5043d5a67d74b648927f7f140592fe8991e8563c1ab48cf9c97ce6f16bb6abe9"},
 		};
 
 		constexpr size_t kMaxDllBytes = 256 * 1024 * 1024;
 		constexpr size_t kMaxPolicyBytes = 64 * 1024;
 
 		std::mutex stateMutex;
+
+#ifdef RCX_ENGINE_GUARD_TEST
+		struct TestClearance
+		{
+			std::string feature;
+			DllFingerprint print;
+		};
+
+		std::vector<TestClearance> testClearances;
+#endif
 		std::vector<FeatureBuild> builds;
 		std::set<std::string> armed;
 
@@ -199,13 +230,21 @@ namespace rcx::engine
 		{
 			for (const Clearance& clearance : kClearances)
 			{
-				if (std::strcmp(clearance.feature, feature) == 0 && print.name == clearance.dll &&
-					print.timeDateStamp == clearance.timeDateStamp && print.sizeOfImage == clearance.sizeOfImage &&
-					print.textHash == clearance.textHash)
+				if (RowMatches(feature, print, clearance.feature, clearance.dll, clearance.sizeOfImage, clearance.textHash))
 				{
 					return true;
 				}
 			}
+
+#ifdef RCX_ENGINE_GUARD_TEST
+			for (const TestClearance& clearance : testClearances)
+			{
+				if (RowMatches(feature, print, clearance.feature.c_str(), clearance.print.name, clearance.print.sizeOfImage, clearance.print.textHash))
+				{
+					return true;
+				}
+			}
+#endif
 
 			return false;
 		}
@@ -306,6 +345,55 @@ namespace rcx::engine
 			return folder.empty() ? folder : folder + L"armed_" + std::wstring(feature.begin(), feature.end());
 		}
 
+		// Whether a revoked build key covers these fingerprints, by the same identity a clearance uses: each part's DLL
+		// name and code, never its stamp, so a stamp-only rebuild of a revoked build stays revoked. A part is
+		// "name@stamp-hash" (the build key, as rcx.engine.GetBuilds gives it) or "name@hash"; the hash is at least 16 hex
+		// digits and matches the start of the DLL's .text SHA-256. Size isn't in the key, so a revocation is never
+		// narrower than the clearance it overrides.
+		bool RevokedKeyMatches(const std::string& key, const std::vector<DllFingerprint>& prints)
+		{
+			size_t index = 0;
+			size_t start = 0;
+
+			while (start <= key.size())
+			{
+				size_t end = key.find(';', start);
+
+				if (end == std::string::npos)
+				{
+					end = key.size();
+				}
+
+				std::string part = key.substr(start, end - start);
+				size_t at = part.find('@');
+
+				if (at == std::string::npos || index >= prints.size())
+				{
+					return false;
+				}
+
+				std::string hash = part.substr(at + 1);
+				size_t dash = hash.find('-');
+
+				if (dash != std::string::npos)
+				{
+					hash = hash.substr(dash + 1);
+				}
+
+				const DllFingerprint& print = prints[index];
+
+				if (part.substr(0, at) != print.name || hash.size() < 16 || print.textHash.compare(0, hash.size(), hash) != 0)
+				{
+					return false;
+				}
+
+				index += 1;
+				start = end + 1;
+			}
+
+			return index == prints.size();
+		}
+
 		void ApplyPolicy(FeatureBuild& build)
 		{
 			std::wstring folder = rcx::core::GetModuleFolder();
@@ -334,7 +422,7 @@ namespace rcx::engine
 
 			for (const std::string& key : ReadStringArray(text, "revoked"))
 			{
-				if (key == build.key)
+				if (RevokedKeyMatches(key, build.dlls))
 				{
 					rcx::core::DisableFeature(build.feature.c_str(), "this game build's clearance was revoked by the launcher's policy (rcx_policy.json)");
 				}
@@ -363,6 +451,26 @@ namespace rcx::engine
 				"the last session ended without a clean close while it was in use (build " + key + "); rcx.engine.ClearLatch turns it back on from the next load");
 		}
 	}
+
+#ifdef RCX_ENGINE_GUARD_TEST
+	void AddTestClearance(const char* feature, const DllFingerprint& print)
+	{
+		testClearances.push_back(TestClearance{feature, print});
+	}
+
+	bool IsCompiledClearance(const char* feature, const DllFingerprint& print)
+	{
+		for (const Clearance& clearance : kClearances)
+		{
+			if (RowMatches(feature, print, clearance.feature, clearance.dll, clearance.sizeOfImage, clearance.textHash))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+#endif
 
 	void RegisterEngineFeature(const char* feature, const std::vector<std::string>& dlls)
 	{

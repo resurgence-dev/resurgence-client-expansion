@@ -29,8 +29,8 @@ path). It prints the version it built (from `kVersion`), the files with their si
 Without `-Install` it never writes `garrysmod/lua/bin`, so it works while a game has the module
 loaded. With it:
 
-1. **The lock check.** It refuses, with the game's pid, while any `gmod.exe` (or `hl2.exe`,
-   `srcds.exe`) has `lua/bin/gmcl_rcx_win64.dll` loaded, or the file is locked. GMod keeps a loaded
+1. **The lock check.** It refuses, with the game's pid, while any `gmod_win64.exe` (the 64-bit game since
+   2026-12-03), `gmod.exe` (the old `x86-64` branch), `hl2.exe` or `srcds.exe` has `lua/bin/gmcl_rcx_win64.dll` loaded, or the file is locked. GMod keeps a loaded
    module until the process exits, and the module pins itself once VR starts. Close that game
    first; a session never closes the maintainer's game. The harness's persistent client closes
    after its run with `linux-test/lt.bat client stop`.

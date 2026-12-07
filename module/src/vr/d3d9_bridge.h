@@ -104,15 +104,17 @@ namespace rcx::vr::bridge
 	/*
 		Another component's view of the game's Present and Reset, called on the presenting thread
 		(the render thread with mat_queue_mode 2) with the game's own device: beforePresent just before
-		the real Present, afterPresent right after it returns, onReset before a Reset. The functions
-		must stay valid for the process's life (the module is pinned once the hooks are in); pass
-		nullptr to stop the calls.
+		the real Present, afterPresent right after it returns, onReset before a Reset, and (rcx 0.86,
+		optional) beforeSetRenderTarget before the game binds render target 0, while the outgoing
+		target and depth surface are still bound. The functions must stay valid for the process's life
+		(the module is pinned once the hooks are in); pass nullptr to stop the calls.
 	*/
 	struct PresentObserver
 	{
 		void (*beforePresent)(IDirect3DDevice9* device) = nullptr;
 		void (*afterPresent)(IDirect3DDevice9* device) = nullptr;
 		void (*onReset)(IDirect3DDevice9* device) = nullptr;
+		void (*beforeSetRenderTarget)(IDirect3DDevice9* device) = nullptr;
 	};
 
 	void SetPresentObserver(const PresentObserver* observer);

@@ -12,6 +12,7 @@
 #include <d3d9.h>
 
 #include "core/core.h"
+#include "gpu/depth_passes.h"
 #include "vr/d3d9_bridge.h"
 
 namespace rcx::gpu
@@ -280,13 +281,12 @@ namespace rcx::gpu
 
 		void BeforePresent(IDirect3DDevice9* device)
 		{
-			static_cast<void>(device);
-
 			if (!wanted.load() || GetCurrentThreadId() != presentThread)
 			{
 				return;
 			}
 
+			passes::OnFrameEnd(device);
 			double now = NowMs();
 			uint64_t cycles = ThreadCycles();
 			uint64_t tsc = __rdtsc();
@@ -358,6 +358,7 @@ namespace rcx::gpu
 					ReleaseQueries();
 				}
 
+				passes::Release();
 				ResetBaseline();
 				presentThread = 0;
 				return;
@@ -375,6 +376,8 @@ namespace rcx::gpu
 				{
 					ReleaseQueries();
 				}
+
+				passes::Release();
 
 				std::lock_guard<std::mutex> lock(dataMutex);
 				status.threadChanges += changed ? 1 : 0;
@@ -414,15 +417,27 @@ namespace rcx::gpu
 				nextSet = (nextSet + 1) % kQuerySets;
 			}
 
+			passes::OnFrameStart(device);
 			lastAfterMs = NowMs();
 			lastAfterCycles = ThreadCycles();
 			haveAfter = true;
+		}
+
+		void BeforeSetRenderTarget(IDirect3DDevice9* device)
+		{
+			if (!wanted.load() || GetCurrentThreadId() != presentThread)
+			{
+				return;
+			}
+
+			passes::OnSetRenderTarget(device);
 		}
 
 		void OnReset(IDirect3DDevice9* device)
 		{
 			static_cast<void>(device);
 			ReleaseQueries();
+			passes::OnReset();
 			ResetBaseline();
 			queriesFailed = false;
 
@@ -431,33 +446,39 @@ namespace rcx::gpu
 			status.queriesReady = false;
 		}
 
-		const rcx::vr::bridge::PresentObserver observer{&BeforePresent, &AfterPresent, &OnReset};
+		const rcx::vr::bridge::PresentObserver observer{&BeforePresent, &AfterPresent, &OnReset, &BeforeSetRenderTarget};
+	}
 
-		Summary Summarize(std::vector<double> values)
+	Summary Summarize(std::vector<double> values)
+	{
+		Summary summary{};
+
+		if (values.empty())
 		{
-			Summary summary{};
-
-			if (values.empty())
-			{
-				return summary;
-			}
-
-			std::sort(values.begin(), values.end());
-			double total = 0.0;
-
-			for (double value : values)
-			{
-				total += value;
-			}
-
-			size_t count = values.size();
-			summary.count = static_cast<uint32_t>(count);
-			summary.mean = total / static_cast<double>(count);
-			summary.p50 = values[(count - 1) / 2];
-			summary.p95 = values[std::min(count - 1, static_cast<size_t>(static_cast<double>(count - 1) * 0.95 + 0.5))];
-			summary.max = values.back();
 			return summary;
 		}
+
+		std::sort(values.begin(), values.end());
+		double total = 0.0;
+
+		for (double value : values)
+		{
+			total += value;
+		}
+
+		size_t count = values.size();
+		summary.count = static_cast<uint32_t>(count);
+		summary.mean = total / static_cast<double>(count);
+		summary.p50 = values[(count - 1) / 2];
+		summary.p95 = values[std::min(count - 1, static_cast<size_t>(static_cast<double>(count - 1) * 0.95 + 0.5))];
+		summary.max = values.back();
+		return summary;
+	}
+
+	double CyclesPerMs()
+	{
+		std::lock_guard<std::mutex> lock(dataMutex);
+		return status.cyclesPerMs;
 	}
 
 	void RegisterFeature()
@@ -513,6 +534,7 @@ namespace rcx::gpu
 
 	void BeginWindow()
 	{
+		passes::BeginWindow();
 		std::lock_guard<std::mutex> lock(dataMutex);
 		samples = Samples{};
 		windowStartMs = NowMs();

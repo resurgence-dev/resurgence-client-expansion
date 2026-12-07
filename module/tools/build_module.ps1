@@ -53,11 +53,12 @@ function Get-SourceVersion {
 	return "?"
 }
 
-# The game processes that have the installed module loaded, as "gmod.exe (pid N)" strings.
+# The game processes that have the installed module loaded, as "gmod_win64.exe (pid N)" strings. The 64-bit game runs as
+# gmod_win64 on the default branch since 2026-12-03, and as gmod on the old x86-64 branch.
 function Get-ModuleUsers {
 	$target = (Join-Path $luaBin $moduleName).ToLowerInvariant()
 	$users = @()
-	foreach ($process in Get-Process -Name gmod, hl2, srcds -ErrorAction SilentlyContinue) {
+	foreach ($process in Get-Process -Name gmod_win64, gmod, hl2, srcds -ErrorAction SilentlyContinue) {
 		try {
 			$loaded = $process.Modules | Where-Object { $_.FileName -and $_.FileName.ToLowerInvariant() -eq $target }
 			if ($loaded) { $users += "$($process.ProcessName).exe (pid $($process.Id))" }
@@ -164,11 +165,22 @@ if (Test-Path $inputTest) {
 }
 
 # The engine safety layer against this machine's game DLLs (skipped where there is no game, as on CI); a failure fails the build.
+# It passes on any game build. Whether this build is cleared is its "status:" line, shown here, not a failure: an
+# uncleared build only keeps the engine features off (rcx-engine-hooks-design.md, re-clearing after a game update).
 $guardTest = Join-Path $testsDir "rcx_engine_guard_test.exe"
 $gameBin = [System.IO.Path]::GetFullPath((Join-Path $moduleDir "..\..\..\..\bin\win64"))
 if ((Test-Path $guardTest) -and (Test-Path (Join-Path $gameBin "engine.dll"))) {
-	& $guardTest $gameBin
-	if ($LASTEXITCODE -ne 0) {
+	$guardStatus = $null
+	& $guardTest $gameBin | ForEach-Object {
+		Write-Host $_
+		if ($_ -like "status: *") { $guardStatus = $_.Substring(8) }
+	}
+	$guardExit = $LASTEXITCODE
+	if ($guardStatus) {
+		$statusColor = if ($guardStatus -like "*isn't cleared*") { "Yellow" } else { "Green" }
+		Write-Host "game build: $guardStatus" -ForegroundColor $statusColor
+	}
+	if ($guardExit -ne 0) {
 		Write-Host "FAILED: rcx_engine_guard_test" -ForegroundColor Red
 		exit 1
 	}
@@ -251,4 +263,5 @@ Write-Host ""
 Show-Files $outDir
 if ($Install) { Show-Files $luaBin }
 Write-Host "OK: rcx $version" -ForegroundColor Green
+if ($guardStatus -like "*isn't cleared*") { Write-Host "note: $guardStatus" -ForegroundColor Yellow }
 exit 0

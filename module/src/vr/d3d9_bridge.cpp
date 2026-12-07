@@ -38,6 +38,23 @@ namespace rcx::vr::bridge
 		// Three, so the native path can have two copies in flight on the GPU while a third is written.
 		constexpr int kCopyCount = 3;
 
+		// "Set <the running game's exe> to High performance ...": the exe is gmod_win64.exe in the game folder on the
+		// default branch since 2026-12-03, and garrysmod/bin/win64/gmod.exe on the old x86-64 branch, so it is read, not named.
+		std::string HighPerformanceAdvice()
+		{
+			wchar_t path[MAX_PATH]{};
+			DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+			char narrow[MAX_PATH * 3]{};
+
+			if (length > 0 && length < MAX_PATH)
+			{
+				WideCharToMultiByte(CP_UTF8, 0, path, -1, narrow, sizeof(narrow) - 1, nullptr, nullptr);
+			}
+
+			std::string exe = narrow[0] != 0 ? std::string(narrow) : std::string("gmod_win64.exe, in the Garry's Mod folder");
+			return "Set the game (" + exe + ") to High performance in Windows Settings > System > Display > Graphics, or in the NVIDIA or AMD control panel";
+		}
+
 		using Direct3DCreate9ExFunction = HRESULT(WINAPI*)(UINT, IDirect3D9Ex**);
 		using Direct3DCreate9Function = IDirect3D9*(WINAPI*)(UINT);
 		using CreateDXGIFactory1Function = HRESULT(WINAPI*)(REFIID, void**);
@@ -549,8 +566,7 @@ namespace rcx::vr::bridge
 			if (headsetKnown && (headsetLuid.LowPart != gameLuid.LowPart || headsetLuid.HighPart != gameLuid.HighPart))
 			{
 				Fail("the game draws on " + gameName + " (Direct3D 9 on D3D9On12) but SteamVR's headset is on " + headsetName + ", so every eye frame would cross "
-					"graphics cards. Set gmod.exe (garrysmod\\bin\\win64\\gmod.exe) to High performance in Windows Settings > System > Display > Graphics, or in "
-					"the NVIDIA or AMD control panel, so it runs on the headset's card, then restart the game");
+					"graphics cards. " + HighPerformanceAdvice() + ", so it runs on the headset's card, then restart the game");
 				return false;
 			}
 
@@ -771,9 +787,8 @@ namespace rcx::vr::bridge
 			{
 				SafeRelease(adapter);
 				SafeRelease(factory);
-				Fail("the game draws on " + gameName + " but SteamVR's headset is on " + headsetName + ", so every eye frame would cross graphics cards. Set gmod.exe "
-					"(garrysmod\\bin\\win64\\gmod.exe) to High performance in Windows Settings > System > Display > Graphics, or in the NVIDIA or AMD control panel, "
-					"so it runs on the headset's card, then restart the game");
+				Fail("the game draws on " + gameName + " but SteamVR's headset is on " + headsetName + ", so every eye frame would cross graphics cards. " +
+					HighPerformanceAdvice() + ", so it runs on the headset's card, then restart the game");
 				return false;
 			}
 
@@ -1861,6 +1876,16 @@ namespace rcx::vr::bridge
 
 		HRESULT DoSetRenderTarget(SetRenderTargetFunction original, IDirect3DDevice9* device, DWORD index, IDirect3DSurface9* surface)
 		{
+			if (index == 0)
+			{
+				const PresentObserver* observer = ObserverFor(device);
+
+				if (observer != nullptr && observer->beforeSetRenderTarget != nullptr)
+				{
+					observer->beforeSetRenderTarget(device);
+				}
+			}
+
 			if (index == 0 && surface != nullptr && !insideBridge)
 			{
 				if (surface == eyeSurface.load())
@@ -3087,8 +3112,7 @@ namespace rcx::vr::bridge
 
 		if (GpuMismatchLikely())
 		{
-			text += ". The game must run on the same graphics card as the headset: set gmod.exe (garrysmod\\bin\\win64\\gmod.exe) to High performance in Windows "
-				"Settings > System > Display > Graphics, or in the NVIDIA or AMD control panel, then restart the game";
+			text += ". The game must run on the same graphics card as the headset. " + HighPerformanceAdvice() + ", then restart the game";
 		}
 
 		return text;
