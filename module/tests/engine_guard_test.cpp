@@ -223,6 +223,39 @@ int wmain(int argc, wchar_t** argv)
 	Check(Reason("mesh_combine").empty(), "on at the load after ClearLatch", Reason("mesh_combine"));
 	Check(!rcx::engine::ClearLatch("not_a_feature", reason), "ClearLatch refuses a name that isn't an engine feature");
 
+	WritePolicy(latch, build.key);
+	Register();
+	Check(!Reason("mesh_combine").empty() && Build("mesh_combine").latched, "latched again for Unlatch");
+	Check(rcx::engine::Unlatch("mesh_combine", reason), "Unlatch turns it back on in the same load", reason);
+	Check(Reason("mesh_combine").empty(), "no disabled reason after Unlatch", Reason("mesh_combine"));
+	Check(!Build("mesh_combine").latched, "the build no longer reports the latch");
+	Check(GetFileAttributesW(latch.c_str()) == INVALID_FILE_ATTRIBUTES, "Unlatch removes the latch file");
+	Check(rcx::engine::Unlatch("mesh_combine", reason), "Unlatch on a feature that's on and unlatched is true", reason);
+
+	WritePolicy(latch, build.key);
+	Register();
+	rcx::engine::DisableForSession("mesh_combine", "turned off for this session by Lua: test");
+	Check(!rcx::engine::Unlatch("mesh_combine", reason) && reason.find("by Lua") != std::string::npos, "Lua's Disable still holds after Unlatch", reason);
+	Check(Reason("mesh_combine").find("by Lua") != std::string::npos, "and the reason says so", Reason("mesh_combine"));
+
+	WritePolicy(latch, build.key);
+	Register();
+	WritePolicy(policy, "{\"disabled\": [\"mesh_combine\"]}");
+	Check(!rcx::engine::Unlatch("mesh_combine", reason) && reason.find("policy") != std::string::npos, "a policy file written after the load is read again by Unlatch", reason);
+	Check(GetFileAttributesW(latch.c_str()) == INVALID_FILE_ATTRIBUTES, "the latch file is gone even so");
+
+	WritePolicy(latch, build.key);
+	Register();
+	Check(Reason("mesh_combine").find("policy") != std::string::npos, "the policy's reason comes first at load", Reason("mesh_combine"));
+	Check(!rcx::engine::Unlatch("mesh_combine", reason) && reason.find("policy") != std::string::npos, "Unlatch leaves a feature the policy keeps off", reason);
+	DeleteFileW(policy.c_str());
+
+	Register();
+	rcx::engine::Arm("mesh_combine");
+	Check(!rcx::engine::Unlatch("mesh_combine", reason) && reason.find("in use") != std::string::npos, "Unlatch refuses while the feature is in use", reason);
+	rcx::engine::DisarmAll();
+	Check(!rcx::engine::Unlatch("not_a_feature", reason) && reason.find("not an engine feature") != std::string::npos, "Unlatch refuses a name that isn't an engine feature", reason);
+
 	RemoveDirectoryW((folder + L"rcx_state").c_str());
 	std::printf("%d failure(s)\n", failures);
 	return failures == 0 ? 0 : 1;

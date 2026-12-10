@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <set>
 
@@ -53,6 +54,14 @@ namespace rcx::engine
 			// measures it; Bizz's review of these rows is still to come
 			{"shadow_cull", "client.dll", 0x6b11eba9, 0xb6b000, "bd02cfe3a34e2de1b483ae5049452fc0b106453ccd1fb4bd2b48e4a625e3e4fd"},
 			{"shadow_cull", "engine.dll", 0x6b11eb99, 0xe34000, "5043d5a67d74b648927f7f140592fe8991e8563c1ab48cf9c97ce6f16bb6abe9"},
+			// shadow_props on the same code, for the harness runs that check and measure it; also waits for Bizz's review
+			{"shadow_props", "client.dll", 0x6b11eba9, 0xb6b000, "bd02cfe3a34e2de1b483ae5049452fc0b106453ccd1fb4bd2b48e4a625e3e4fd"},
+			{"shadow_props", "engine.dll", 0x6b11eb99, 0xe34000, "5043d5a67d74b648927f7f140592fe8991e8563c1ab48cf9c97ce6f16bb6abe9"},
+			// light_style on the same engine code, for the harness runs that check it; also waits for Bizz's review
+			{"light_style", "engine.dll", 0x6b11eb99, 0xe34000, "5043d5a67d74b648927f7f140592fe8991e8563c1ab48cf9c97ce6f16bb6abe9"},
+			// shadow_holes on the same code, for the harness runs that check and measure it; also waits for Bizz's review
+			{"shadow_holes", "client.dll", 0x6b11eba9, 0xb6b000, "bd02cfe3a34e2de1b483ae5049452fc0b106453ccd1fb4bd2b48e4a625e3e4fd"},
+			{"shadow_holes", "engine.dll", 0x6b11eb99, 0xe34000, "5043d5a67d74b648927f7f140592fe8991e8563c1ab48cf9c97ce6f16bb6abe9"},
 		};
 
 		constexpr size_t kMaxDllBytes = 256 * 1024 * 1024;
@@ -71,6 +80,10 @@ namespace rcx::engine
 #endif
 		std::vector<FeatureBuild> builds;
 		std::set<std::string> armed;
+		// The reason each feature's guard gave at load for its latch, and the reason Lua turned it off for the
+		// session with, so Unlatch knows whether the latch is all that keeps a feature off and puts a Lua switch back.
+		std::map<std::string, std::string> latchReasons;
+		std::map<std::string, std::string> sessionReasons;
 
 		std::string Hex(const unsigned char* bytes, size_t count)
 		{
@@ -447,8 +460,20 @@ namespace rcx::engine
 
 			build.latched = true;
 			std::string key(bytes.begin(), bytes.end());
-			rcx::core::DisableFeature(build.feature.c_str(),
-				"the last session ended without a clean close while it was in use (build " + key + "); rcx.engine.ClearLatch turns it back on from the next load");
+			std::string reason = "the last session ended without a clean close while it was in use (build " + key +
+				"); rcx.engine.Unlatch turns it back on now, ClearLatch from the next load";
+			rcx::core::DisableFeature(build.feature.c_str(), reason);
+
+			std::lock_guard<std::mutex> lock(stateMutex);
+			latchReasons[build.feature] = reason;
+		}
+
+		// Clears what the last registration recorded for a feature, before its guard runs again.
+		void ForgetReasons(const std::string& feature)
+		{
+			std::lock_guard<std::mutex> lock(stateMutex);
+			latchReasons.erase(feature);
+			sessionReasons.erase(feature);
 		}
 	}
 
@@ -476,6 +501,7 @@ namespace rcx::engine
 	{
 		rcx::core::RegisterFeature(feature);
 		rcx::core::ResetFeature(feature);
+		ForgetReasons(feature);
 
 		FeatureBuild build{};
 		build.feature = feature;
@@ -532,6 +558,7 @@ namespace rcx::engine
 	{
 		rcx::core::RegisterFeature(feature);
 		rcx::core::ResetFeature(feature);
+		ForgetReasons(feature);
 
 		FeatureBuild build{};
 		build.feature = feature;
@@ -688,6 +715,95 @@ namespace rcx::engine
 		if (!DeleteFileW(path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND)
 		{
 			reason = "the latch file can't be removed";
+			return false;
+		}
+
+		return true;
+	}
+
+	void DisableForSession(const std::string& feature, const std::string& reason)
+	{
+		rcx::core::DisableFeature(feature.c_str(), reason);
+
+		std::lock_guard<std::mutex> lock(stateMutex);
+
+		if (sessionReasons.count(feature) == 0)
+		{
+			sessionReasons[feature] = reason;
+		}
+	}
+
+	bool Unlatch(const std::string& feature, std::string& reason)
+	{
+		if (!ClearLatch(feature, reason))
+		{
+			return false;
+		}
+
+		FeatureBuild build{};
+		std::string latchReason;
+		std::string sessionReason;
+
+		{
+			std::lock_guard<std::mutex> lock(stateMutex);
+
+			for (FeatureBuild& existing : builds)
+			{
+				if (existing.feature == feature)
+				{
+					existing.latched = false;
+					build = existing;
+				}
+			}
+
+			auto latch = latchReasons.find(feature);
+
+			if (latch != latchReasons.end())
+			{
+				latchReason = latch->second;
+				latchReasons.erase(latch);
+			}
+
+			auto session = sessionReasons.find(feature);
+
+			if (session != sessionReasons.end())
+			{
+				sessionReason = session->second;
+			}
+		}
+
+		std::string current;
+
+		if (!rcx::core::IsFeatureDisabled(feature.c_str(), &current))
+		{
+			return true;
+		}
+
+		// Only a reason the latch gave is lifted: the guard keeps the first reason it meets, so any other one (an
+		// uncleared build, the policy file, a failure while in use) still holds.
+		if (latchReason.empty() || current != latchReason)
+		{
+			reason = current;
+			return false;
+		}
+
+		rcx::core::ResetFeature(feature.c_str());
+
+		if (!build.cleared)
+		{
+			rcx::core::DisableFeature(feature.c_str(), "unknown game build (build " + build.key + ")");
+		}
+
+		ApplyPolicy(build);
+
+		if (!sessionReason.empty())
+		{
+			rcx::core::DisableFeature(feature.c_str(), sessionReason);
+		}
+
+		if (rcx::core::IsFeatureDisabled(feature.c_str(), &current))
+		{
+			reason = current;
 			return false;
 		}
 

@@ -56,6 +56,14 @@ namespace rcx::engine
 	void Disarm(const char* feature);
 	bool ClearLatch(const std::string& feature, std::string& reason);
 
+	// Lua's off switch (rcx.engine.Disable): the feature stays off for the rest of this Lua state, Unlatch included.
+	void DisableForSession(const std::string& feature, const std::string& reason);
+
+	// ClearLatch, then the feature's guard again for this Lua state (its build clearance, the policy file read
+	// afresh, Lua's off switch), so the next call that installs it can. False with a reason when the latch can't be
+	// removed or something other than the latch keeps the feature off; the player's convar is the caller's to check.
+	bool Unlatch(const std::string& feature, std::string& reason);
+
 #ifdef RCX_ENGINE_GUARD_TEST
 	// Only in rcx_engine_guard_test (CMakeLists.txt defines RCX_ENGINE_GUARD_TEST for that target alone; the module
 	// never has these): a clearance for a fingerprint the test read, so the guard is tested on any game build, and

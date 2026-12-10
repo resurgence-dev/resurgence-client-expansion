@@ -69,11 +69,81 @@ namespace rcx::shadow
 		constexpr size_t kViewOrigin = 0x40;
 		constexpr size_t kViewAngles = 0x4c;
 
+		/*
+			shadow_props: static props left out of orthographic lamps' lighting. A flashlight's static prop receivers
+			reach the engine through IStaticPropMgrClient::AddShadowToStaticProp (CClientShadowMgr::AddShadowToReceiver,
+			once per prop each time the lamp is projected); the hook leaves out the props of lamps whose flashlight state
+			is orthographic, so studiorender draws no flashlight pass on them. Their depth passes are untouched.
+		*/
+		constexpr const char* kPropsFeature = "shadow_props";
+
+		// The latch drops after this many receivers went through the hook (thousands a frame with the sun lamps on).
+		constexpr uint64_t kPropsDisarmAfterCalls = 200000;
+
+		struct PropsLayout
+		{
+			// engine.dll: IStaticPropMgrClient's AddShadowToStaticProp (StaticPropMgrClient004, slot 7), and
+			// CShadowMgr's GetFlashlightState (VEngineShadowMgr002, slot 21), whose code pins the shadow array
+			// (this + 0x10, 0x160 a shadow, its flashlight handle at + 0xec) and the flashlight states (this + 0x14240,
+			// 0x258 each).
+			int addShadowSlot;
+			uint32_t addShadow;
+			int flashlightStateSlot;
+			uint32_t flashlightState;
+			// engine.dll: CShadowMgr::CreateShadowEx storing the shadow's flags at + 0x88 and testing SHADOW_FLASHLIGHT
+			// (2) before it gives the shadow a flashlight state.
+			uint32_t flagsStore;
+			uint32_t flashlightTest;
+			// client.dll: the world-to-shadow builder testing FlashlightState_t's orthographic flag at + 0x84.
+			uint32_t orthoTest;
+			// engine.dll, for baked props: CModelRender's vtable (VEngineModel016); AddShadowToStaticProp asking the
+			// prop for its model instance (vtable + 0x108); the static prop lighting update finding the instance
+			// (this + 0x18, 0x148 each) and testing its flags (+ 0x12e) for MODEL_INSTANCE_HAS_DISKCOMPILED_COLOR (2);
+			// and CModelRender::ValidateStaticPropColorData setting that flag (and clearing the bad flag, 4) only when
+			// the prop's .vhv header was read and matched its model.
+			uint32_t modelRenderVtable;
+			uint32_t instanceCall;
+			uint32_t instanceFind;
+			uint32_t diskColorTest;
+			uint32_t diskColorSet;
+		};
+
+		constexpr PropsLayout kPropsLayout = {7, 0x221240, 21, 0x14c9b0, 0x14ae72, 0x14ae9c, 0x219fb4, 0x3cc3b0, 0x221266, 0x10f13e, 0x10f1e7,
+			0x110918};
+
+		constexpr unsigned char kFlashlightStateCode[] = {0x0f, 0xb7, 0xc2, 0x48, 0x69, 0xd0, 0x60, 0x01, 0x00, 0x00, 0x48, 0x8b, 0x41,
+			0x10, 0x0f, 0xb7, 0x94, 0x02, 0xec, 0x00, 0x00, 0x00, 0x48, 0x69, 0xc2, 0x58, 0x02, 0x00, 0x00, 0x48, 0x03, 0x81, 0x40, 0x42, 0x01,
+			0x00, 0xc3};
+		constexpr unsigned char kFlagsStoreCode[] = {0x66, 0x41, 0x89, 0x86, 0x88, 0x00, 0x00, 0x00};
+		constexpr unsigned char kFlashlightTestCode[] = {0xa8, 0x02};
+		constexpr unsigned char kOrthoTestCode[] = {0x80, 0xbb, 0x84, 0x00, 0x00, 0x00, 0x00};
+		constexpr unsigned char kInstanceCallCode[] = {0x49, 0x8b, 0x00, 0xff, 0x90, 0x08, 0x01, 0x00, 0x00};
+		constexpr unsigned char kInstanceFindCode[] = {0x4c, 0x69, 0xff, 0x48, 0x01, 0x00, 0x00, 0x4d, 0x03, 0x7e, 0x18};
+		constexpr unsigned char kDiskColorTestCode[] = {0x41, 0xf6, 0x87, 0x2e, 0x01, 0x00, 0x00, 0x02};
+		constexpr unsigned char kDiskColorSetCode[] = {0xb8, 0xfb, 0xff, 0x00, 0x00, 0x66, 0x41, 0x21, 0x87, 0x2e, 0x01, 0x00, 0x00, 0x66, 0x41,
+			0x83, 0x8f, 0x2e, 0x01, 0x00, 0x00, 0x02};
+
+		constexpr size_t kMgrShadows = 0x10;
+		constexpr size_t kShadowStride = 0x160;
+		constexpr size_t kShadowFlags = 0x88;
+		constexpr size_t kShadowFlashlight = 0xec;
+		constexpr uint16_t kShadowFlagFlashlight = 2;
+		constexpr size_t kMgrFlashlights = 0x14240;
+		constexpr size_t kFlashlightStride = 0x258;
+		constexpr size_t kStateOrtho = 0x84;
+		constexpr size_t kPropInstanceCall = 0x108;
+		constexpr size_t kRenderInstances = 0x18;
+		constexpr size_t kInstanceStride = 0x148;
+		constexpr size_t kInstanceFlags = 0x12e;
+		constexpr uint16_t kInstanceDiskColor = 2;
+
 		using DrawFunction = void (*)(void* self);
 		using DrawStaticPropsFunction = void (*)(void* self, void** props, int count, bool shadowDepth, bool wireframe);
 		using RenderOriginFunction = const float* (*)(void* renderable);
 		using RenderBoundsFunction = void (*)(void* renderable, float* mins, float* maxs);
 		using CreateInterfaceFunction = void* (*)(const char* name, int* code);
+		using AddShadowFunction = void (*)(void* self, unsigned short shadow, void* entity);
+		using InstanceFunction = unsigned short (*)(void* prop);
 
 		struct Config
 		{
@@ -115,6 +185,24 @@ namespace rcx::shadow
 		void* renderableVtable = nullptr;
 		RenderOriginFunction renderOrigin = nullptr;
 		RenderBoundsFunction renderBounds = nullptr;
+
+		std::mutex propsMutex;
+		bool propsInstalled = false;
+		std::string propsFailure;
+		AddShadowFunction originalAddShadow = nullptr;
+		const unsigned char* shadowMgr = nullptr;
+		std::atomic<bool> propsActive{false};
+		std::atomic<bool> propsBakedOnly{true};
+		bool propsDisarmed = false;
+		const unsigned char* modelRender = nullptr;
+
+		// Main thread only (the hook and Lua).
+		uint64_t propCalls = 0;
+		uint64_t propsLeftOut = 0;
+		uint64_t propsPerspective = 0;
+		uint64_t propsNotFlashlight = 0;
+		uint64_t propsUnbaked = 0;
+		uint64_t propsNoInstance = 0;
 
 		std::atomic<bool> active{false};
 		uint64_t cleanViews = 0;
@@ -500,8 +588,235 @@ namespace rcx::shadow
 			return true;
 		}
 
+		bool CodeIs(uintptr_t address, const unsigned char* code, size_t size)
+		{
+			return std::memcmp(reinterpret_cast<const void*>(address), code, size) == 0;
+		}
+
+		// Whether an engine shadow is a flashlight whose state is orthographic, read the way CShadowMgr reads them.
+		bool IsOrthographicFlashlight(unsigned short handle)
+		{
+			const unsigned char* shadows = *reinterpret_cast<const unsigned char* const*>(shadowMgr + kMgrShadows);
+
+			if (shadows == nullptr || handle == 0xffff)
+			{
+				return false;
+			}
+
+			const unsigned char* shadow = shadows + static_cast<size_t>(handle) * kShadowStride;
+			uint16_t flags = *reinterpret_cast<const uint16_t*>(shadow + kShadowFlags);
+			uint16_t flashlight = *reinterpret_cast<const uint16_t*>(shadow + kShadowFlashlight);
+
+			if ((flags & kShadowFlagFlashlight) == 0 || flashlight == 0xffff)
+			{
+				++propsNotFlashlight;
+				return false;
+			}
+
+			const unsigned char* states = *reinterpret_cast<const unsigned char* const*>(shadowMgr + kMgrFlashlights);
+			int allocated = *reinterpret_cast<const int*>(shadowMgr + kMgrFlashlights + 8);
+
+			if (states == nullptr || flashlight >= allocated)
+			{
+				return false;
+			}
+
+			if (states[static_cast<size_t>(flashlight) * kFlashlightStride + kStateOrtho] == 0)
+			{
+				++propsPerspective;
+				return false;
+			}
+
+			return true;
+		}
+
+		// Whether the prop has the map's baked vertex lighting: its model instance's MODEL_INSTANCE_HAS_DISKCOMPILED_COLOR,
+		// which the engine sets only when the prop's .vhv was found and matched its model. A prop without an instance
+		// counts as not baked.
+		bool HasBakedLighting(void* entity)
+		{
+			auto instanceOf = reinterpret_cast<InstanceFunction>((*reinterpret_cast<void***>(entity))[kPropInstanceCall / sizeof(void*)]);
+			unsigned short handle = instanceOf(entity);
+			const unsigned char* instances = *reinterpret_cast<const unsigned char* const*>(modelRender + kRenderInstances);
+
+			if (handle == 0xffff || instances == nullptr)
+			{
+				++propsNoInstance;
+				return false;
+			}
+
+			uint16_t flags = *reinterpret_cast<const uint16_t*>(instances + static_cast<size_t>(handle) * kInstanceStride + kInstanceFlags);
+			return (flags & kInstanceDiskColor) != 0;
+		}
+
+		void HookedAddShadowToStaticProp(void* self, unsigned short shadow, void* entity)
+		{
+			if (!propsActive.load(std::memory_order_relaxed))
+			{
+				originalAddShadow(self, shadow, entity);
+				return;
+			}
+
+			if (rcx::core::IsFeatureDisabled(kPropsFeature))
+			{
+				propsActive.store(false);
+				originalAddShadow(self, shadow, entity);
+				return;
+			}
+
+			++propCalls;
+
+			if (!propsDisarmed && propCalls >= kPropsDisarmAfterCalls)
+			{
+				propsDisarmed = true;
+				rcx::engine::Disarm(kPropsFeature);
+			}
+
+			if (IsOrthographicFlashlight(shadow))
+			{
+				if (propsBakedOnly.load(std::memory_order_relaxed) && (entity == nullptr || !HasBakedLighting(entity)))
+				{
+					++propsUnbaked;
+					originalAddShadow(self, shadow, entity);
+					return;
+				}
+
+				++propsLeftOut;
+				return;
+			}
+
+			originalAddShadow(self, shadow, entity);
+		}
+
+		bool ResolveProps(void**& addShadowSlot, std::string& reason)
+		{
+			uintptr_t client = Base(L"client.dll");
+			uintptr_t engine = Base(L"engine.dll");
+
+			if (client == 0 || engine == 0)
+			{
+				reason = "client.dll or engine.dll not loaded";
+				return false;
+			}
+
+			if (!CodeIs(client + kPropsLayout.orthoTest, kOrthoTestCode, sizeof(kOrthoTestCode)))
+			{
+				reason = "layout check failed: FlashlightState_t's orthographic flag";
+				return false;
+			}
+
+			if (!CodeIs(engine + kPropsLayout.flagsStore, kFlagsStoreCode, sizeof(kFlagsStoreCode)) ||
+				!CodeIs(engine + kPropsLayout.flashlightTest, kFlashlightTestCode, sizeof(kFlashlightTestCode)))
+			{
+				reason = "layout check failed: CShadowMgr's shadow flags";
+				return false;
+			}
+
+			if (!CodeIs(engine + kPropsLayout.instanceCall, kInstanceCallCode, sizeof(kInstanceCallCode)) ||
+				!CodeIs(engine + kPropsLayout.instanceFind, kInstanceFindCode, sizeof(kInstanceFindCode)) ||
+				!CodeIs(engine + kPropsLayout.diskColorTest, kDiskColorTestCode, sizeof(kDiskColorTestCode)) ||
+				!CodeIs(engine + kPropsLayout.diskColorSet, kDiskColorSetCode, sizeof(kDiskColorSetCode)))
+			{
+				reason = "layout check failed: CModelRender's instances and their flags";
+				return false;
+			}
+
+			auto createInterface = reinterpret_cast<CreateInterfaceFunction>(reinterpret_cast<void*>(GetProcAddress(reinterpret_cast<HMODULE>(engine), "CreateInterface")));
+			void* staticPropMgr = createInterface != nullptr ? createInterface("StaticPropMgrClient004", nullptr) : nullptr;
+			void* shadows = createInterface != nullptr ? createInterface("VEngineShadowMgr002", nullptr) : nullptr;
+			void* render = createInterface != nullptr ? createInterface("VEngineModel016", nullptr) : nullptr;
+
+			if (render == nullptr || *reinterpret_cast<void**>(render) != reinterpret_cast<void*>(engine + kPropsLayout.modelRenderVtable))
+			{
+				reason = "layout check failed: CModelRender (VEngineModel016)";
+				return false;
+			}
+
+			if (staticPropMgr == nullptr || shadows == nullptr)
+			{
+				reason = "engine.dll has no StaticPropMgrClient004 or VEngineShadowMgr002";
+				return false;
+			}
+
+			void** staticPropMgrVtable = *reinterpret_cast<void***>(staticPropMgr);
+			void** shadowMgrVtable = *reinterpret_cast<void***>(shadows);
+
+			if (reinterpret_cast<uintptr_t>(staticPropMgrVtable[kPropsLayout.addShadowSlot]) != engine + kPropsLayout.addShadow)
+			{
+				reason = "layout check failed: IStaticPropMgrClient::AddShadowToStaticProp";
+				return false;
+			}
+
+			if (reinterpret_cast<uintptr_t>(shadowMgrVtable[kPropsLayout.flashlightStateSlot]) != engine + kPropsLayout.flashlightState ||
+				!CodeIs(engine + kPropsLayout.flashlightState, kFlashlightStateCode, sizeof(kFlashlightStateCode)))
+			{
+				reason = "layout check failed: CShadowMgr::GetFlashlightState";
+				return false;
+			}
+
+			shadowMgr = static_cast<const unsigned char*>(shadows);
+			modelRender = static_cast<const unsigned char*>(render);
+			addShadowSlot = &staticPropMgrVtable[kPropsLayout.addShadowSlot];
+			return true;
+		}
+
+		bool InstallProps(std::string& reason)
+		{
+			std::lock_guard<std::mutex> lock(propsMutex);
+
+			if (propsInstalled)
+			{
+				return true;
+			}
+
+			if (!propsFailure.empty())
+			{
+				reason = propsFailure;
+				return false;
+			}
+
+			void** addShadowSlot = nullptr;
+
+			if (!ResolveProps(addShadowSlot, reason))
+			{
+				propsFailure = reason;
+				rcx::core::DisableFeature(kPropsFeature, reason);
+				rcx::core::Log("shadow_props: %s", reason.c_str());
+				return false;
+			}
+
+			if (!rcx::core::PinModule())
+			{
+				reason = "couldn't pin the module";
+				return false;
+			}
+
+			rcx::engine::Arm(kPropsFeature);
+
+			void* original = nullptr;
+
+			if (!PatchSlot(addShadowSlot, reinterpret_cast<void*>(&HookedAddShadowToStaticProp), &original))
+			{
+				reason = "couldn't patch AddShadowToStaticProp";
+				propsFailure = reason;
+				return false;
+			}
+
+			originalAddShadow = reinterpret_cast<AddShadowFunction>(original);
+			propsInstalled = true;
+			rcx::core::Log("shadow_props: hooked AddShadowToStaticProp");
+			return true;
+		}
+
 		void ResetStats()
 		{
+			propCalls = 0;
+			propsLeftOut = 0;
+			propsPerspective = 0;
+			propsNotFlashlight = 0;
+			propsUnbaked = 0;
+			propsNoInstance = 0;
+
 			depthViews = 0;
 			perspectiveViews = 0;
 			calls = 0;
@@ -614,6 +929,66 @@ namespace rcx::shadow
 			return 1;
 		}
 
+		// rcx.shadow.SetPropsUnlit(on, bakedOnly): true leaves static props out of every orthographic lamp's lighting
+		// (they still cast into its depth pass), installing the hook the first time; with bakedOnly (the default) only
+		// props whose vertex lighting was read from the map's .vhv, so props without baked lighting keep the lamps' light.
+		// false lets them back in at each lamp's next projection. true, or false and a reason.
+		RCX_FUNCTION(SetPropsUnlitLua)
+		{
+			if (!lua->IsType(1, Type::Bool))
+			{
+				return rcx::lua::PushFailure(lua, "expected true or false");
+			}
+
+			if (!lua->GetBool(1))
+			{
+				propsActive.store(false);
+				lua->PushBool(true);
+				return 1;
+			}
+
+			std::string reason;
+
+			if (rcx::IsFeatureOff(lua, kPropsFeature, reason) || !InstallProps(reason))
+			{
+				propsActive.store(false);
+				return rcx::lua::PushFailure(lua, reason);
+			}
+
+			propsBakedOnly.store(!lua->IsType(2, Type::Bool) || lua->GetBool(2));
+			propsActive.store(true);
+			lua->PushBool(true);
+			return 1;
+		}
+
+		// rcx.shadow.GetPropsUnlit(): whether the hook is in and leaving props out, and the counts since the last
+		// ResetCull: receivers seen, left out (orthographic lamps), passed for perspective lamps, and shadows that
+		// weren't flashlights.
+		RCX_FUNCTION(GetPropsUnlitLua)
+		{
+			lua->CreateTable();
+			lua->PushBool(propsInstalled);
+			lua->SetField(-2, "installed");
+			lua->PushBool(propsActive.load());
+			lua->SetField(-2, "active");
+			SetNumber(lua, "calls", static_cast<double>(propCalls));
+			SetNumber(lua, "leftOut", static_cast<double>(propsLeftOut));
+			SetNumber(lua, "perspective", static_cast<double>(propsPerspective));
+			SetNumber(lua, "notFlashlight", static_cast<double>(propsNotFlashlight));
+			SetNumber(lua, "unbaked", static_cast<double>(propsUnbaked));
+			SetNumber(lua, "noInstance", static_cast<double>(propsNoInstance));
+			lua->PushBool(propsBakedOnly.load());
+			lua->SetField(-2, "bakedOnly");
+
+			if (!propsFailure.empty())
+			{
+				lua->PushString(propsFailure.c_str());
+				lua->SetField(-2, "failure");
+			}
+
+			return 1;
+		}
+
 		RCX_FUNCTION(ResetCullLua)
 		{
 			ResetStats();
@@ -625,6 +1000,7 @@ namespace rcx::shadow
 	void RegisterFeature()
 	{
 		rcx::engine::RegisterEngineFeature(kFeature, {"client.dll", "engine.dll"});
+		rcx::engine::RegisterEngineFeature(kPropsFeature, {"client.dll", "engine.dll"});
 	}
 
 	void PushTable(ILuaBase* lua)
@@ -636,11 +1012,16 @@ namespace rcx::shadow
 		lua->SetField(-2, "GetCull");
 		lua->PushCFunction(ResetCullLua);
 		lua->SetField(-2, "ResetCull");
+		lua->PushCFunction(SetPropsUnlitLua);
+		lua->SetField(-2, "SetPropsUnlit");
+		lua->PushCFunction(GetPropsUnlitLua);
+		lua->SetField(-2, "GetPropsUnlit");
 	}
 
 	void OnLuaClose()
 	{
 		active.store(false);
+		propsActive.store(false);
 		current = View{};
 	}
 }

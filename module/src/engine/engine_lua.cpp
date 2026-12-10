@@ -9,10 +9,15 @@
 
 using namespace GarrysMod::Lua;
 
+namespace rcx
+{
+	bool IsFeatureOff(ILuaBase* lua, const char* feature, std::string& reason);
+}
+
 /*
 	rcx.engine for Lua: what the build check found, and the two switches Lua may use. Disable is off only and lasts
 	the session, so a hostile server can only make the game slower; ClearLatch removes a crash latch, which takes
-	effect from the next load.
+	effect from the next load, and Unlatch removes it and runs the feature's guard again, so it works at once.
 */
 namespace rcx::engine
 {
@@ -141,7 +146,7 @@ namespace rcx::engine
 				return rcx::lua::PushFailure(lua, "not an engine feature");
 			}
 
-			rcx::core::DisableFeature(feature.c_str(), "turned off for this session by Lua: " + ReadReason(lua, 2));
+			DisableForSession(feature, "turned off for this session by Lua: " + ReadReason(lua, 2));
 			lua->PushBool(true);
 			return 1;
 		}
@@ -158,6 +163,26 @@ namespace rcx::engine
 			std::string reason;
 
 			if (!ClearLatch(feature, reason))
+			{
+				return rcx::lua::PushFailure(lua, reason);
+			}
+
+			lua->PushBool(true);
+			return 1;
+		}
+
+		RCX_FUNCTION(UnlatchLua)
+		{
+			std::string feature;
+
+			if (!ReadFeatureName(lua, 1, feature))
+			{
+				return rcx::lua::PushFailure(lua, "not an engine feature");
+			}
+
+			std::string reason;
+
+			if (!Unlatch(feature, reason) || rcx::IsFeatureOff(lua, feature.c_str(), reason))
 			{
 				return rcx::lua::PushFailure(lua, reason);
 			}
@@ -186,5 +211,6 @@ namespace rcx::engine
 		SetFunction(lua, "GetBuilds", GetBuildsLua);
 		SetFunction(lua, "Disable", DisableLua);
 		SetFunction(lua, "ClearLatch", ClearLatchLua);
+		SetFunction(lua, "Unlatch", UnlatchLua);
 	}
 }

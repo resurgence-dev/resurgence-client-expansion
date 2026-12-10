@@ -326,7 +326,8 @@ A component that relies on engine internals (a class layout, the model format th
 is an engine feature: a wrong guess is a crash, not an error, so it stays off unless this exact game
 build was tested (`docs/rcx-engine-hooks-design.md` in the gamemode, The safety layer). The first is
 `mesh_combine` (merged meshes), registered since 0.62; the second `shadow_cull` (Shadow culling), since
-0.87. At every load the module:
+0.87; the third `shadow_props` (Static props out of the sun's lighting), since 0.88, the fourth `light_style`
+(A light style on this client), also since 0.88, and the fifth `shadow_holes` (Models out of a lamp's hole), since 0.90. The weighted sun features of 0.91 to 1.04 (`sun_weight`, `model_sun`, `static_relight`, `sun_weight_timers`) were moved to the `sun-experiments` branch in 1.05. At every load the module:
 
 1. **Fingerprints the game DLLs the feature names**, from the files the game loaded them from (never a
    path from Lua): the PE `TimeDateStamp`, `SizeOfImage` and a SHA-256 of `.text`. The feature is
@@ -341,7 +342,8 @@ build was tested (`docs/rcx-engine-hooks-design.md` in the gamemode, The safety 
    them, or `name@hash` with at least 16 hex digits, so a stamp-only rebuild stays revoked.
 3. **Checks the crash latch**: a feature arms `rcx_state/armed_<feature>` before it first touches the
    engine, and the module's clean close removes it. A file left by a crash keeps the feature off
-   until `rcx.engine.ClearLatch(feature)` (the player's options), from the next load.
+   until `rcx.engine.ClearLatch(feature)` (the player's options), from the next load, or
+   `rcx.engine.Unlatch(feature)` (since 0.93), at once.
 
 On top, the player's `rcx_<feature>` convar turns it off as for every component, and any Lua may
 turn one off for the rest of its Lua state (never on). The check runs again at each load, since a
@@ -352,10 +354,12 @@ pinned DLL outlives the Lua state.
 | `rcx.engine.GetBuilds()` | `{[feature] = {key, cleared, latched, disabled, dlls = {{name, timeDateStamp, sizeOfImage, textHash, error}}}}` |
 | `rcx.engine.Disable(feature, reason)` | true; off for this Lua state. False and a reason for a name that isn't an engine feature |
 | `rcx.engine.ClearLatch(feature)` | true when the latch file is gone (on from the next load); false while the feature is in use |
+| `rcx.engine.Unlatch(feature)` | since 0.93: removes the latch file as ClearLatch does, then runs the feature's guard again for this Lua state (its build clearance, the policy file read afresh, `Disable`, the `rcx_<feature>` convar), so the next call that installs it can. True when it is usable now (`GetBuilds()[feature].latched` false, no `Disabled()` entry); false and the reason when the latch can't be removed (in use, not an engine feature) or something else keeps it off. Only the latch's own reason is lifted. The VR features read theirs at the next VR start |
 
 `module/tests/engine_guard_test.cpp` (`rcx_engine_guard_test.exe`, run by every build where the game
 is installed) maps the game's DLLs without running them and checks the refusals, the clearance, the
-policy file, revocation and the latch. Since 0.83 it passes on any game build: it gives itself a
+policy file, revocation, the latch and (since 0.93) Unlatch: on at once, Lua's `Disable` and the policy file still
+holding, refused while in use. Since 0.83 it passes on any game build: it gives itself a
 clearance for the fingerprints it read (`AddTestClearance`, compiled only into the test with
 `RCX_ENGINE_GUARD_TEST`), and checks that a near miss or a partial match stays off. Whether the
 compiled clearances cover the installed game is its `status:` line, which `build_module.ps1` prints in
@@ -396,7 +400,124 @@ harness kills its clients) doesn't keep the feature off at the next load.
 |---|---|
 | `rcx.shadow.SetCull(config)` | true, or false and a reason (the feature off, a check failed). `config = {minTexels = 0-16, minScreen = 0-0.5, holeFraction = 0-0.5, marginTexels = 0-64}`; a field left out keeps its last value (defaults 0, 0, 0, 4: nothing culled). `SetCull(false)` stops culling; the hooks stay in and pass everything through |
 | `rcx.shadow.GetCull()` | `installed`, `active`, the config, `failure` when the checks refused, and since `ResetCull`: `depthViews` (orthographic), `perspectiveViews`, `calls`, `foreignProps` (draws of a renderable that isn't a static prop, passed through), and `extents`, per half-extent seen (one per cascade): `{halfExtent, views, props, culledSmall, culledFar, culledHole}` |
-| `rcx.shadow.ResetCull()` | true; clears the counts |
+| `rcx.shadow.ResetCull()` | true; clears the counts, `GetPropsUnlit`'s included |
+
+### Static props out of the sun's lighting
+
+`rcx.shadow.SetPropsUnlit` (since 0.88) leaves static props out of every orthographic lamp's lighting, so RealCSM's
+lamps light the world and characters but not static props, which carry the sun in their baked lighting instead
+(gamemode `docs/realcsm-design.md`, Native (rcx)). The props still draw into the lamps' depth passes, so they keep
+casting onto the world and characters. By default only props whose vertex lighting was read from the map's `.vhv`
+files are left out: on drystate d6 that is 1,311 of 6,907 props, and the rest (mostly Workshop models VRAD couldn't
+load) are lit at run time and need the lamps' sun. A second engine feature, `shadow_props`, on `client.dll` and
+`engine.dll` (since 0.89; 0.88 also needed `datacache.dll`), with its own convar (`rcx_shadow_props`), clearance rows
+and crash latch; nothing is patched until `SetPropsUnlit(true)`.
+
+A flashlight's receivers are rebuilt each time it is projected: `CClientShadowMgr::AddShadowToReceiver` hands the
+engine each static prop the lamp reaches through `IStaticPropMgrClient::AddShadowToStaticProp` (engine,
+`StaticPropMgrClient004` slot 7), which adds the shadow to the prop's model instance; studiorender then draws a
+flashlight pass on the prop for each shadow it holds. The hook drops the call when the engine shadow is a flashlight
+(its flags at `+ 0x88` hold `SHADOW_FLASHLIGHT`, 2, and its flashlight handle at `+ 0xec` is set) whose
+`FlashlightState_t` is orthographic (`+ 0x84`), read from `CShadowMgr`'s arrays the way its `GetFlashlightState`
+(`VEngineShadowMgr002` slot 21) reads them. With baked only, it also asks the prop for its model instance (vtable
+`+ 0x108`, as the engine does), finds the instance in `CModelRender` (`VEngineModel016`, at `this + 0x18`, `0x148`
+each) and leaves the prop out only when the instance's flags (`+ 0x12e`) hold `MODEL_INSTANCE_HAS_DISKCOMPILED_COLOR`
+(2). `CModelRender::ValidateStaticPropColorData` (engine `0x110540`) sets it only when it read the prop's `.vhv`
+header and it matched the model; a missing or mismatched file sets the bad flag (4) instead. A prop without an
+instance counts as not baked, so it keeps the light. (0.88 read the color data's flag 2 instead, which the load's
+callback sets whether or not the file was read, so it left out nearly every prop.) Perspective lamps (the player's
+light) and other shadows pass through.
+The first `SetPropsUnlit(true)` checks the slot, `GetFlashlightState`'s code (which pins the array offsets and
+strides), `CreateShadowEx`'s flag store and test, the client's test of the orthographic flag, the engine code that
+pins the instance's offsets and sets and tests its flag, and `CModelRender`'s vtable (`kPropsLayout` in
+`src/engine/shadow_cull.cpp`). It is for every orthographic lamp, not one lamp: Lua's `ProjectedTexture` doesn't
+give the engine's shadow handle. A change applies at each lamp's next projection (RealCSM projects its lamps every
+frame). The latch drops after 200,000 receivers went through the hook.
+
+| Call | Returns |
+|---|---|
+| `rcx.shadow.SetPropsUnlit(on, bakedOnly)` | true, or false and a reason (the feature off, a check failed). `bakedOnly` defaults to true; `false` leaves every static prop out. `SetPropsUnlit(false)` lets props back in; the hook stays and passes everything through |
+| `rcx.shadow.GetPropsUnlit()` | `installed`, `active`, `bakedOnly`, `failure` when the checks refused, and since `ResetCull`: `calls` (receivers seen while on), `leftOut`, `unbaked` (props of an orthographic lamp kept for want of baked lighting), `noInstance` (of those, props with no model instance; `noColor` in 0.88), `perspective` (receivers of perspective lamps, passed) and `notFlashlight` |
+
+### Models out of a lamp's hole
+
+`rcx.shadow.SetLampHoles` (since 0.90) leaves models out of a RealCSM cascade lamp's lighting pass where they lie
+wholly inside its hole: the square where the nearer lamp lights in full, which the lamp's own mask paints black
+(gamemode `docs/realcsm-design.md`, Native (rcx)). Such a model gets nothing from the lamp's pass but its cost. It
+still draws into every depth pass, so it keeps casting, and the world's surfaces are untouched. A fifth engine
+feature, `shadow_holes`, on `client.dll` and `engine.dll`, with its own convar (`rcx_shadow_holes`), clearance rows
+and crash latch; nothing is patched until `SetLampHoles` is given holes.
+
+The client leaf system hands each renderable a projected texture reaches to `CClientShadowMgr::AddShadowToReceiver`
+(client, slot 25 of its vtable, reached through the global the leaf system's `AddShadowToRenderable` calls it by),
+once per lamp each time the lamp is projected and again whenever the renderable moves into new leaves. That one
+call covers brush models, static props and studio models (the receiver type 0, 1 or 2), so the hook goes there and
+drops the call when:
+
+- the client shadow (`m_Shadows`, `this + 0x38`, `0xb0` each) is a flashlight (`+ 8`, bit 1), and its engine
+  shadow (`+ 4`) has a flashlight state that is orthographic, read the way `shadow_props` reads it;
+- the state's half-extent (from its left, top, right and bottom at `+ 0x74` to `+ 0x80`, which must be centered)
+  is within half a unit of a hole's `extent`; that is how a lamp is named, since Lua's `ProjectedTexture` doesn't
+  give the engine's handle and RealCSM's lamps all differ in size;
+- the renderable's bounding sphere (its `GetRenderOrigin`, slot 1, and the larger corner of `GetRenderBounds`,
+  slot 20), measured along the lamp's left and up axes from the lamp's origin (`+ 0`, and the axes from its
+  orientation quaternion at `+ 0xc`), lies wholly inside the hole's square.
+
+The lamp's center and axes come from the engine's own copy of its state, so the hole moves with the lamp exactly,
+with no frame of lag. `CClientLeafSystem::ProjectFlashlight` (client, `ClientLeafSystem002` slot 22) is wrapped only
+to count: what each lamp's last projection left out and kept, which is what it leaves out now. In this game build
+`AddShadowToReceiver` makes no flashlight renderable-list call (Source 2013's `AddFlashlightRenderable`), so
+leaving a receiver out changes nothing but the lighting pass. The first `SetLampHoles` checks both slots, the
+receiver code that pins `m_Shadows`, its count, the engine handle and the flashlight flag, the leaf system's call
+with its type numbering, the client code that reads `FlashlightState_t`'s orientation and orthographic fields,
+`C_BaseEntity`'s `GetRenderOrigin` and `GetRenderBounds` slots, and the engine checks `shadow_props` makes
+(`kLayout` in `src/engine/lamp_holes.cpp`). The hook is thread safe (the holes behind a reader lock, atomic
+counts). The latch drops after 200,000 receivers went through it.
+
+A change applies at each lamp's next projection: set the holes, then `Update()` the lamps (RealCSM projects a lamp
+when it moves a step, its size changes or its mask is painted again). A lamp's hole half-extent, from its mask
+(`paintMask` in the gamemode's `cl_csm.lua`): `width = round(maskSize * maskInner / 2) * 2` pixels,
+`rings = ceil(maskInnerEdge * width)`, hole = `(width / 2 - rings - 1) * 2 * size / maskSize` (a pixel less for
+the linear filter). The nearest lamp has no hole.
+
+On drystate d6 at the first player start (run `20261208_113250_03b5`), nothing on screen changed. The fill lamp's last projection left out 410 of 7,401 receivers and the far lamp's 3 of 3,185. No frame saving showed above the noise, since the holes are small and most of what the lamps light is world (gamemode `docs/realcsm-design.md`, Models out of a lamp's hole).
+
+| Call | Returns |
+|---|---|
+| `rcx.shadow.SetLampHoles({{extent = e, hole = h, holeV = v}, ...})` | true, or false and a reason (the feature off, a check failed, a bad entry). Up to 8 holes: `extent` the lamp's half-extent, `hole` the hole's half-extent across, `holeV` up and down (default `hole`). nil, false or `{}` clears them; models left out come back at each lamp's next projection |
+| `rcx.shadow.GetLampHoles(reset)` | `installed`, `active`, `failure` when the checks refused, `holes` as set, and since the last reset (`reset` true clears after reading): `calls` (receivers seen while on), `notFlashlight`, `perspective`, `notCentered`, `unmatched` (orthographic lamps with no hole, the nearest one among them), `badBounds`, and `lamps`, one row per lamp half-extent seen: `extent`, `lastSkipped` and `lastKept` (its last projection), `projections`, `skipped` (`skippedStudio`, `skippedProps`, `skippedBrushes`), `kept`, `moved` (left out outside a projection, as models move) |
+
+## A light style on this client
+
+`rcx.light` (since 0.88) sets a light style's value on this client only, for RealCSM's sun (gamemode
+`docs/realcsm-design.md`, Native (rcx)). The server leaves the map's named sun on for everyone; a player who turns
+on the real-time sun shadows has `rcx` switch the sun's style off on their own client, and back on when they stop.
+It replaces the server module `rsx` (gamemode `docs/rsx-design.md`). An engine feature, `light_style`, on
+`engine.dll`, with its own convar (`rcx_light_style`), clearance row and crash latch; nothing is touched until
+`SetStyle`.
+
+It writes the client's own `lightstyles` string table (`VEngineClientStringTable001`, `FindTable`) through the
+table's own `SetStringUserData`. The engine reads that table each frame (the client state finds it with no change
+callback) and rebuilds the lightmaps of a style whose value changed, so writing the entry is the whole switch. No
+code is patched. To hold the value, a change callback (`+ 0x38`, its object at `+ 0x40`) goes on the table through
+its own `SetStringChangedCallback` (slot 13). The table runs it after it stored new data for an entry, both for the
+server's updates (`ParseUpdate` through `SetStringUserData`) and in `AddString`. When the server updates a held
+entry, the callback notes the server's value, writes the held value straight back and counts it (`substituted`).
+When nothing is held any more, the table gets its old callback back (none). The client and server tables of a listen
+server are separate objects; `SetStyle` refuses if they are ever the same. The first `SetStyle` checks the
+container's and the table's vtables and slots and both callback sites (`kLayout` in `src/engine/light_style.cpp`),
+arms the latch, and disarms it after 30 s. (0.88 expected the table to have an engine callback to wrap and refused
+without one; 0.89 is the first that works.)
+
+The table is made again for each level and connection, which drops what was held (`resets`, `lastReset`): Lua sets
+the style again after each load.
+
+| Call | Returns |
+|---|---|
+| `rcx.light.SetStyle(index, value)` | true, or false and a reason (the feature off, a check failed, not in a game, no such entry). `index` 0-127, `value` 1-63 letters `a`-`z` (`a` dark, `m` normal, `z` double). Held until `ClearStyle` or a new table |
+| `rcx.light.ClearStyle(index)` | true. Stops holding the style and writes back the server's latest value (`m` when it had none) |
+| `rcx.light.GetStyles()` | `held` (`{[index] = {value, server}}`), `current` (`{[index] = value}`, the table's entries, while in a game), `substituted` (server updates replaced by a held value), `resets`, `lastReset`, `lastSwitchMs` (the last write; the lightmaps are rebuilt at the next frame, so the hitch is in the frame times), `failure` |
+
 
 ## Merged meshes
 
@@ -458,6 +579,7 @@ change after the number.
 | `module/src/engine/engine_guard.*` | The engine features' safety layer: DLL fingerprints, the compiled clearances, the policy file, the crash latch |
 | `module/src/engine/engine_lua.*` | The `rcx.engine` table and the engine feature list (`RegisterFeatures`) |
 | `module/src/engine/shadow_cull.*` | `shadow_cull` and the `rcx.shadow` table: the layout checks, the two slot hooks, the cull |
+| `module/src/engine/lamp_holes.*` | `shadow_holes`: `rcx.shadow.SetLampHoles` and `GetLampHoles`, the layout checks, the receiver and projection hooks |
 | `module/src/mesh/mesh_merge.*` | The merged-mesh builder: parse, bone union and bake, positioned parts, strips, the studio header |
 | `module/src/mesh/mesh_worker.*` | The build queue, its worker thread and the file writes into `models/rcx_merged/` |
 | `module/src/mesh/mesh_lua.*` | The `rcx.mesh` table |

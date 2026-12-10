@@ -18,6 +18,15 @@
 	  half-extent less marginTexels, where the cascade's mask (rsrg_csm/mask_ring) is black. Its shadow falls only
 	  there, and the cascade lights nothing there, so leaving it out changes no pixel.
 	Perspective depth passes (flashlights) and every other static prop draw are left alone.
+
+	shadow_props (rcx 0.88), a second engine feature here with its own convar (rcx_shadow_props) and latch: static
+	props left out of every orthographic lamp's lighting. IStaticPropMgrClient::AddShadowToStaticProp (engine.dll,
+	slot 7) is where the client hands the engine each static prop a flashlight lights; the hook drops the call when the
+	shadow is a flashlight whose state is orthographic (RealCSM's lamps), so those props get no flashlight pass from
+	it. By default only props with the map's baked vertex lighting are left out (their model instance's
+	MODEL_INSTANCE_HAS_DISKCOMPILED_COLOR, set when the prop's .vhv matched): props without it are lit at run time and need the
+	lamps' sun. They still draw into its depth pass, so they keep casting. Nothing is patched until
+	rcx.shadow.SetPropsUnlit(true).
 */
 namespace rcx::shadow
 {

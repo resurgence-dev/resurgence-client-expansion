@@ -40,6 +40,8 @@ add_library(gmcl_rcx SHARED
 	src/engine/engine_guard.cpp
 	src/engine/engine_lua.cpp
 	src/engine/shadow_cull.cpp
+	src/engine/light_style.cpp
+	src/engine/lamp_holes.cpp
 	src/mesh/mesh_merge.cpp
 	src/mesh/mesh_worker.cpp
 	src/mesh/mesh_lua.cpp
