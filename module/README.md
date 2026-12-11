@@ -39,7 +39,9 @@ loaded. With it:
 3. **The install.** Both new files are copied into `lua/bin`.
 
 `build_module.bat -Rollback` puts `rcx_previous/` back into `lua/bin`, with the same lock check
-and no build. Other arguments: `-Clean` (delete the CMake tree first), `-Config Debug`.
+and no build. Other arguments: `-Clean` (delete the CMake tree first), `-Config Debug`,
+`-SkipGpuTests` (skip `rcx_shared_sync_test` and `rcx_d3d9on12_test`, whose results depend on GPU
+load, for building while VRChat, SteamVR or a game uses the GPU; each skip prints a yellow line).
 
 A session runs the script directly, since the bat ends on `pause`:
 `powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_module.ps1 -Install`.

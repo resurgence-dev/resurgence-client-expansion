@@ -247,7 +247,10 @@ one that fails:
 ```
 
 `-DryRun` does the checks and the build and shows the plan, and changes nothing in git or on
-GitHub. `-Clean` builds from an empty CMake tree. It works from any folder, under PowerShell 7 and
+GitHub. `-Clean` builds from an empty CMake tree. `-SkipGpuTests` passes the same switch to the
+build, which then skips the tests whose result depends on how busy the GPU is
+(`rcx_shared_sync_test` waits at most 50 ms per frame, `rcx_d3d9on12_test` waits on a fence), for a
+release built while VRChat, SteamVR or a game uses the GPU; the plan says they were skipped. It works from any folder, under PowerShell 7 and
 Windows PowerShell 5. It needs the GitHub CLI, set up once: `winget install GitHub.cli`, then
 `gh auth login` in a new terminal. `gh` keeps the sign-in itself; the script never sees a token.
 
@@ -261,7 +264,8 @@ Windows PowerShell 5. It needs the GitHub CLI, set up once: `winget install GitH
 3. **Writes** the version into `kVersion` in `module/src/module.cpp` when it differs. That is the
    only place the addon holds it.
 4. **Builds** with `module/tools/build_module.ps1`, without `-Install`, so `garrysmod/lua/bin` is
-   never touched and a running game doesn't matter. The build's own tests run as always.
+   never touched and a running game doesn't matter. The build's own tests run as always, except the
+   two GPU tests under `-SkipGpuTests`, each skip printed in yellow.
 5. **Checks the built DLL** reports the version (the first `rcx X.YY (` in the file), the check the
    launcher's `publish-manifest.ps1` makes on a release.
 6. **Shows the plan**: the files to commit, the branch, the tag, and both DLLs with size and

@@ -13,11 +13,15 @@
 	-Rollback   put lua/bin/rcx_previous/ back into lua/bin (no build); refused the same way
 	-Clean      delete the CMake tree first
 	-Config     Release (default) or Debug
+	-SkipGpuTests  skip the tests whose result depends on how busy the GPU is (rcx_shared_sync_test,
+	            rcx_d3d9on12_test), for building while VRChat, SteamVR or a game loads it; each skip
+	            prints a yellow line. The other tests always run.
 #>
 param(
 	[switch]$Install,
 	[switch]$Rollback,
 	[switch]$Clean,
+	[switch]$SkipGpuTests,
 	[ValidateSet("Release", "Debug")][string]$Config = "Release"
 )
 # Not "Stop": Windows PowerShell 5.1 turns a native tool's redirected stderr into terminating errors.
@@ -230,7 +234,10 @@ if (Test-Path $vptrTest) {
 
 # The native path's Direct3D 9Ex to Direct3D 11 ordering without a CPU wait; a failure fails the build.
 $syncTest = Join-Path $testsDir "rcx_shared_sync_test.exe"
-if (Test-Path $syncTest) {
+if ($SkipGpuTests) {
+	Write-Host "SKIPPED (-SkipGpuTests): rcx_shared_sync_test" -ForegroundColor Yellow
+}
+elseif (Test-Path $syncTest) {
 	& $syncTest
 	if ($LASTEXITCODE -ne 0) {
 		Write-Host "FAILED: rcx_shared_sync_test" -ForegroundColor Red
@@ -240,7 +247,10 @@ if (Test-Path $syncTest) {
 
 # The D3D12 hand-off for a game device on D3D9On12; a failure fails the build.
 $on12Test = Join-Path $testsDir "rcx_d3d9on12_test.exe"
-if (Test-Path $on12Test) {
+if ($SkipGpuTests) {
+	Write-Host "SKIPPED (-SkipGpuTests): rcx_d3d9on12_test" -ForegroundColor Yellow
+}
+elseif (Test-Path $on12Test) {
 	& $on12Test
 	if ($LASTEXITCODE -ne 0) {
 		Write-Host "FAILED: rcx_d3d9on12_test" -ForegroundColor Red

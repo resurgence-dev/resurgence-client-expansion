@@ -6,12 +6,15 @@
 #   ./scripts/release.ps1            asks, builds, confirms, releases
 #   ./scripts/release.ps1 -DryRun    asks, builds and shows what it would do; changes nothing in git or on GitHub
 #   ./scripts/release.ps1 -Clean     builds from an empty CMake tree
+#   ./scripts/release.ps1 -SkipGpuTests   builds without the tests that depend on GPU load (rcx_shared_sync_test,
+#                                         rcx_d3d9on12_test), for when VRChat, SteamVR or a game is using the GPU
 #
 # Needs: git with push rights, and the GitHub CLI signed in once (winget install GitHub.cli, then gh auth login).
 # It never installs the module: the build runs without -Install, so garrysmod/lua/bin is not touched.
 param(
 	[switch]$DryRun,
 	[switch]$Clean,
+	[switch]$SkipGpuTests,
 	[string]$LauncherRepo = "C:\Users\bizzc\source\repos\resurgence-launcher"
 )
 
@@ -307,6 +310,11 @@ try
 		$buildArgs += "-Clean"
 	}
 
+	if ($SkipGpuTests)
+	{
+		$buildArgs += "-SkipGpuTests"
+	}
+
 	& (Get-Process -Id $PID).Path @buildArgs
 
 	if ($LASTEXITCODE -ne 0)
@@ -338,6 +346,11 @@ try
 
 	Write-Host ""
 	Write-Host "The built $($Assets[0]) reports rcx $dllVersion."
+
+	if ($SkipGpuTests)
+	{
+		Write-Host "GPU tests were skipped (-SkipGpuTests): rcx_shared_sync_test and rcx_d3d9on12_test didn't run." -ForegroundColor Yellow
+	}
 	Write-Host ""
 	Write-Host "This will:"
 
